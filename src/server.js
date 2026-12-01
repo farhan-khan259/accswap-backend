@@ -135,15 +135,20 @@ if (storedSiteSettings) {
     )
 }
 if (storedSiteSettings) {
-  const updatedColors = {}
+  const updatedSettings = {}
   if (storedSiteSettings.primaryColor === '#55345d')
-    updatedColors.primaryColor = defaults.primaryColor
+    updatedSettings.primaryColor = defaults.primaryColor
   if (storedSiteSettings.accentColor === '#c9efb3')
-    updatedColors.accentColor = defaults.accentColor
-  if (Object.keys(updatedColors).length)
+    updatedSettings.accentColor = defaults.accentColor
+  if (
+    storedSiteSettings.privacy ===
+    'Accswap uses your profile and transaction information to provide the marketplace. Identity checks take place through the configured verification provider. Contact support to request access to or deletion of your information.'
+  )
+    updatedSettings.privacy = defaults.privacy
+  if (Object.keys(updatedSettings).length)
     await db.collection('settings').updateOne(
       { _id: 'site' },
-      { $set: updatedColors },
+      { $set: updatedSettings },
     )
 }
 startDelivery(db)
@@ -245,7 +250,7 @@ if (existsSync(join(dist, 'index.html'))) {
   app.use(express.static(dist))
   app.get('/{*path}', (_req, res) => res.sendFile(join(dist, 'index.html')))
 }
-app.use((error, _req, res, _next) => {
+app.use((error, req, res, _next) => {
   if (error instanceof ZodError) {
     const issue = error.issues[0]
     return res.status(400).json({
@@ -258,7 +263,11 @@ app.use((error, _req, res, _next) => {
       .status(409)
       .json({ error: 'This value or transaction reference is already in use.' })
   if (error.code === 'LIMIT_FILE_SIZE')
-    return res.status(413).json({ error: 'Choose an image smaller than 2 MB.' })
+    return res.status(413).json({
+      error: req.path.endsWith('/account/kyc/video')
+        ? 'Choose a video smaller than 12 MB.'
+        : 'Choose an image smaller than 2 MB.',
+    })
   const status = Number.isInteger(error.status) ? error.status : 500
   if (status >= 500 && !error.status) console.error(error)
   res.status(status).json({

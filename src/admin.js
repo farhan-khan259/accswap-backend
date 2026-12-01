@@ -100,6 +100,7 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
   router.get('/overview', async (_req, res) => {
     const [
       users,
+      pendingIdentity,
       listings,
       pending,
       deals,
@@ -110,6 +111,9 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
       recent,
     ] = await Promise.all([
       db.collection('users').countDocuments(),
+      db.collection('users').countDocuments({
+        'identityVerification.status': 'pending',
+      }),
       db.collection('listings').countDocuments({ status: 'live' }),
       db.collection('listings').countDocuments({ status: 'pending' }),
       db.collection('deals').countDocuments(),
@@ -138,6 +142,7 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
     ])
     res.json({
       users,
+      pendingIdentity,
       listings,
       pending,
       deals,
@@ -158,10 +163,9 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
     )
       throw bad('Full admin access required.', 403)
     const filter = {}
-    if (
-      typeof req.query.status === 'string' &&
-      !['users', 'audit'].includes(table)
-    )
+    if (typeof req.query.status === 'string' && table === 'users')
+      filter['identityVerification.status'] = req.query.status.slice(0, 40)
+    else if (typeof req.query.status === 'string' && table !== 'audit')
       filter.status = req.query.status.slice(0, 40)
     if (typeof req.query.q === 'string' && req.query.q.trim()) {
       const q = req.query.q
@@ -199,10 +203,28 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
   })
   router.get('/users/:id/identity', ownerOnly, async (req, res) => {
     const user = await required(users, { _id: id(req.params.id) })
-    if (user.identityVerification?.status !== 'pending')
-      throw bad('No identity submission is awaiting review.', 404)
+    if (!user.identityVerification)
+      throw bad('No identity submission is available.', 404)
     await audit(req.user._id, 'user.identity.viewed', user._id)
-    res.json(user.identityVerification)
+    const current = user.identityVerification
+    const submission =
+      current.status === 'pending'
+        ? current
+        : {
+            documentType: current.documentType,
+            status: current.status,
+            submittedAt: current.submittedAt,
+            reviewedAt: current.reviewedAt,
+            reviewedBy: current.reviewedBy,
+            reviewNote: current.reviewNote,
+            video: current.video,
+          }
+    res
+      .set('Cache-Control', 'private, no-store')
+      .json({
+        submission,
+        history: user.identityVerificationHistory || [],
+      })
   })
   router.put('/settings', ownerOnly, async (req, res) => {
     const config = json(settingsSchema, req.body)
@@ -396,6 +418,7 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
           reviewedAt: date(),
           reviewedBy: req.user._id,
           reviewNote: '',
+          video: user.identityVerification.video,
         },
       },
       reject_kyc: {
@@ -407,6 +430,7 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
           reviewedAt: date(),
           reviewedBy: req.user._id,
           reviewNote: input.note.trim(),
+          video: user.identityVerification.video,
         },
       },
     }[input.action]

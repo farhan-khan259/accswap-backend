@@ -253,10 +253,21 @@ test(
       form.set('purpose', 'identity')
       return ok(await request('/media', form))._id
     }
+    const identityVideo = async (request, bytes) => {
+      const form = new FormData()
+      form.set(
+        'file',
+        new Blob([bytes], { type: 'video/webm' }),
+        'identity.webm',
+      )
+      return ok(await request('/account/kyc/video', form))._id
+    }
     const [front, back] = await Promise.all([
       identityImage(buyer, 'front.png'),
       identityImage(buyer, 'back.png'),
     ])
+    const videoBytes = Buffer.from('1a45dfa3000000', 'hex')
+    const video = await identityVideo(buyer, videoBytes)
     const submitted = ok(
       await buyer('/account/kyc/documents', {
         documentType: 'aadhaar',
@@ -265,12 +276,16 @@ test(
         address: '12 Example Street, Test City',
         front,
         back,
+        video,
       }),
     )
     assert.equal(submitted.kyc, 'pending')
     assert.equal(submitted.identityVerificationStatus, 'pending')
     assert.equal((await viewer('/media/' + front)).status, 404)
     assert.equal((await seller('/media/' + front)).status, 404)
+    assert.equal((await buyer('/media/' + front)).status, 404)
+    assert.equal((await buyer('/media/' + video)).status, 404)
+    assert.equal((await viewer('/media/' + video)).status, 404)
     assert.deepEqual(ok(await admin('/media/' + front)), new Uint8Array(png))
     assert.equal(
       (
@@ -281,7 +296,57 @@ test(
     const identityReview = ok(
       await admin('/admin/users/' + buyerUser._id + '/identity'),
     )
-    assert.equal(identityReview.documentNumber, '1234-5678-9012')
+    assert.equal(identityReview.submission.documentNumber, '1234-5678-9012')
+    assert.deepEqual(
+      ok(await admin('/media/' + video)),
+      new Uint8Array(videoBytes),
+    )
+    ok(
+      await admin('/admin/users/' + buyerUser._id, {
+        action: 'reject_kyc',
+        note: 'Retake the video with your face in frame.',
+      }),
+    )
+    const retryState = ok(
+      await buyer(
+        '/account/kyc/details',
+        { country: 'PK' },
+        'PUT',
+      ),
+    )
+    assert.equal(retryState.kyc, 'retry')
+    assert.equal(
+      retryState.identityReviewNote,
+      'Retake the video with your face in frame.',
+    )
+    assert.equal((await buyer('/media/' + front)).status, 404)
+    assert.equal((await admin('/media/' + back)).status, 404)
+    assert.deepEqual(
+      ok(await admin('/media/' + video)),
+      new Uint8Array(videoBytes),
+    )
+    const [frontRetry, backRetry] = await Promise.all([
+      identityImage(buyer, 'front-retry.png'),
+      identityImage(buyer, 'back-retry.png'),
+    ])
+    const retryVideoBytes = Buffer.from('1a45dfa3000100', 'hex')
+    const retryVideo = await identityVideo(buyer, retryVideoBytes)
+    ok(
+      await buyer('/account/kyc/documents', {
+        documentType: 'aadhaar',
+        legalName: 'Buyer Test',
+        documentNumber: '1234-5678-9012',
+        address: '12 Example Street, Test City',
+        front: frontRetry,
+        back: backRetry,
+        video: retryVideo,
+      }),
+    )
+    const retryReview = ok(
+      await admin('/admin/users/' + buyerUser._id + '/identity'),
+    )
+    assert.equal(retryReview.history.length, 1)
+    assert.equal(retryReview.history[0].video, video)
     ok(
       await admin('/admin/users/' + buyerUser._id, {
         action: 'approve_kyc',
@@ -297,8 +362,25 @@ test(
       ).kyc,
       'verified',
     )
-    assert.equal((await buyer('/media/' + front)).status, 404)
-    assert.equal((await admin('/media/' + back)).status, 404)
+    assert.equal((await admin('/media/' + frontRetry)).status, 404)
+    assert.equal((await admin('/media/' + backRetry)).status, 404)
+    const retainedProof = ok(
+      await admin('/admin/users/' + buyerUser._id + '/identity'),
+    )
+    assert.equal(retainedProof.submission.status, 'verified')
+    assert.equal(retainedProof.submission.documentNumber, undefined)
+    assert.equal(retainedProof.submission.video, retryVideo)
+    assert.equal(retainedProof.history.length, 1)
+    assert.equal(retainedProof.history[0].status, 'rejected')
+    assert.equal(retainedProof.history[0].video, video)
+    assert.deepEqual(
+      ok(await admin('/media/' + video)),
+      new Uint8Array(videoBytes),
+    )
+    assert.deepEqual(
+      ok(await admin('/media/' + retryVideo)),
+      new Uint8Array(retryVideoBytes),
+    )
     assert.equal(ok(await buyer('/account/delivery')).preferences.email, false)
     const support = ok(await buyer('/chat/support', {}))
     ok(

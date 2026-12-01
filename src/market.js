@@ -384,7 +384,11 @@ export function marketRoutes(db, settings) {
     const siteAsset = [site.logo, site.heroImage].includes(req.params.id)
     const owner = same(req.user?._id, file.owner)
     if (file.purpose?.startsWith('identity')) {
-      if (!owner && req.user?.role !== 'admin')
+      if (
+        file.purpose === 'identity'
+          ? req.user?.role !== 'admin'
+          : !owner && req.user?.role !== 'admin'
+      )
         throw bad('Image not found.', 404)
       return res
         .type(file.mime)

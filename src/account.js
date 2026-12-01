@@ -1,10 +1,15 @@
 import { Router } from 'express'
+import multer from 'multer'
 import { z } from 'zod'
 import { bad, date, id, json, me, platform, required, text } from './core.js'
 import { signedIn } from './auth.js'
 import { kycReady, sumsub } from './services.js'
 
 const optionalText = (max) => text(max, 0)
+const identityVideoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 12 * 1024 * 1024, files: 1 },
+})
 const identitySubmission = z.object({
   documentType: z.enum(['aadhaar', 'pan', 'passport', 'driving_license']),
   legalName: text(100, 2),
@@ -17,6 +22,7 @@ const identitySubmission = z.object({
   address: text(280, 5),
   front: z.string().regex(/^[a-f\d]{24}$/i),
   back: z.string().regex(/^[a-f\d]{24}$/i),
+  video: z.string().regex(/^[a-f\d]{24}$/i),
 })
 const prefs = z.object({
   alerts: z.boolean(),
@@ -186,16 +192,48 @@ export function accountRoutes(db, client) {
     )
     res.json(me(row))
   })
+  router.post(
+    '/account/kyc/video',
+    identityVideoUpload.single('file'),
+    async (req, res) => {
+      const buffer = req.file?.buffer
+      const mime =
+        buffer?.subarray(0, 4).toString('hex') === '1a45dfa3'
+          ? 'video/webm'
+          : buffer?.length >= 12 &&
+              buffer.subarray(4, 8).toString() === 'ftyp'
+            ? 'video/mp4'
+            : null
+      if (!mime) throw bad('Record a WebM or MP4 video from your camera.')
+      const since = new Date(Date.now() - 3600000)
+      if (
+        (await db.collection('media').countDocuments(
+          { owner: req.user._id, createdAt: { $gte: since } },
+          { limit: 30 },
+        )) >= 30
+      )
+        throw bad('Hourly upload limit reached.', 429)
+      const result = await db.collection('media').insertOne({
+        owner: req.user._id,
+        purpose: 'identity-upload',
+        mime,
+        bytes: buffer,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        createdAt: date(),
+      })
+      res.status(201).json({ _id: result.insertedId })
+    },
+  )
   router.post('/account/kyc/documents', async (req, res) => {
     const input = json(identitySubmission, req.body)
-    if (input.front === input.back)
-      throw bad('Upload separate front and back images.')
+    if (new Set([input.front, input.back, input.video]).size !== 3)
+      throw bad('Upload separate front, back, and video evidence.')
     if (req.user.kyc === 'verified')
       throw bad('Your account is already verified.', 409)
     if (req.user.identityVerification?.status === 'pending')
       throw bad('Your identity documents are already under review.', 409)
     const media = db.collection('media')
-    const ids = [id(input.front), id(input.back)]
+    const ids = [id(input.front), id(input.back), id(input.video)]
     if (
       (await media.countDocuments({
         _id: { $in: ids },
@@ -221,25 +259,32 @@ export function accountRoutes(db, client) {
         )
         if (marked.modifiedCount !== ids.length)
           throw bad('One or more identity images are no longer available.', 409)
+        const update = {
+          $set: {
+            kyc: 'pending',
+            identityVerification: {
+              ...input,
+              front: ids[0],
+              back: ids[1],
+              video: ids[2],
+              status: 'pending',
+              submittedAt,
+              reviewNote: '',
+            },
+          },
+        }
+        if (req.user.identityVerification?.status === 'rejected') {
+          update.$push = {
+            identityVerificationHistory: req.user.identityVerification,
+          }
+        }
         const updated = await users.findOneAndUpdate(
           {
             _id: req.user._id,
             kyc: { $ne: 'verified' },
             'identityVerification.status': { $ne: 'pending' },
           },
-          {
-            $set: {
-              kyc: 'pending',
-              identityVerification: {
-                ...input,
-                front: ids[0],
-                back: ids[1],
-                status: 'pending',
-                submittedAt,
-                reviewNote: '',
-              },
-            },
-          },
+          update,
           { session, returnDocument: 'after' },
         )
         if (!updated)
