@@ -3,6 +3,7 @@ import { bad, code, demo, env, origin } from './core.js'
 
 export const kycReady = () =>
   Boolean(env.SUMSUB_APP_TOKEN && env.SUMSUB_SECRET && env.SUMSUB_LEVEL)
+export const youtubeReady = () => Boolean(env.YOUTUBE_API_KEY)
 export const binanceReady = () =>
   Boolean(
     !demo &&
@@ -34,7 +35,7 @@ async function request(url, options) {
   }
 }
 export async function youtubeProfile(url) {
-  if (!env.YOUTUBE_API_KEY)
+  if (!youtubeReady())
     throw bad(
       'YouTube lookup is unavailable. Enter details manually for review.',
       503,

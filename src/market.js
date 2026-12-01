@@ -602,16 +602,20 @@ export function marketRoutes(db, settings) {
     if (!config.categories.includes(input.category))
       throw bad('Select an available category.')
     input.url = channelUrl(input.url, input.platform)
+    let verification = 'manual'
     if (req.body.verifyYouTube === true && input.platform === 'youtube') {
-      const data = await youtubeProfile(input.url)
-      if (!data.description.includes(listing.proof))
-        throw bad(
-          'The verification code was not found in your YouTube description.',
-        )
-      input.url = data.url
-      input.audience = data.audience
-      input.views = data.views
-      input.videos = data.videos
+      try {
+        const data = await youtubeProfile(input.url)
+        if (data.description.includes(listing.proof)) {
+          input.url = data.url
+          input.audience = data.audience
+          input.views = data.views
+          input.videos = data.videos
+          verification = 'youtube_api'
+        }
+      } catch (error) {
+        if (![404, 502, 503].includes(error.status)) throw error
+      }
     }
     const claimKey = input.url.toLowerCase()
     if (
@@ -644,10 +648,7 @@ export function marketRoutes(db, settings) {
           cover: input.cover || null,
           claimKey,
           status: 'pending',
-          verification:
-            req.body.verifyYouTube === true && input.platform === 'youtube'
-              ? 'youtube_api'
-              : 'manual',
+          verification,
           verifiedAt: null,
           updatedAt: date(),
           reviewNote: '',
