@@ -338,44 +338,102 @@ export function marketRoutes(db, settings) {
       blocked: { $ne: true },
     })
     const config = await settings()
-    const rows = await listings
-      .find(
-        {
-          owner: seller._id,
-          status: 'live',
-          platform: { $in: config.enabledPlatforms },
-        },
-        { projection: listProjection },
-      )
-      .sort({ createdAt: -1 })
-      .limit(24)
-      .toArray()
-    const [stats, reviews] = await Promise.all([
-      db
-        .collection('deals')
-        .aggregate([
-          { $match: { seller: seller._id, status: 'complete' } },
-          {
-            $group: {
-              _id: null,
-              completed: { $sum: 1 },
-              volume: { $sum: '$price' },
-            },
+    const pageSize = 12
+    const page = Math.min(100000, Math.max(1, cents(req.query.page, 1)))
+    const listingFilter = {
+      owner: seller._id,
+      status: 'live',
+      platform: { $in: config.enabledPlatforms },
+    }
+    const selectedPlatform =
+      req.query.platform === undefined ? null : platform.parse(req.query.platform)
+    const rowsFilter = selectedPlatform
+      ? {
+          ...listingFilter,
+          platform: {
+            $in: config.enabledPlatforms.filter(
+              (value) => value === selectedPlatform,
+            ),
           },
-        ])
-        .next(),
-      db
-        .collection('reviews')
-        .find({ seller: seller._id }, { projection: { buyer: 0, deal: 0 } })
-        .sort({ createdAt: -1 })
-        .limit(20)
-        .toArray(),
-    ])
+        }
+      : listingFilter
+    const [rows, platformRows, stats, ratingSummary, reviews] =
+      await Promise.all([
+        listings
+          .find(rowsFilter, { projection: listProjection })
+          .sort({ createdAt: -1 })
+          .skip((page - 1) * pageSize)
+          .limit(pageSize)
+          .toArray(),
+        listings
+          .aggregate([
+            { $match: listingFilter },
+            { $group: { _id: '$platform', count: { $sum: 1 } } },
+          ])
+          .toArray(),
+        db
+          .collection('deals')
+          .aggregate([
+            { $match: { seller: seller._id, status: 'complete' } },
+            {
+              $group: {
+                _id: null,
+                completed: { $sum: 1 },
+                volume: { $sum: '$price' },
+              },
+            },
+          ])
+          .next(),
+        db
+          .collection('reviews')
+          .aggregate([
+            { $match: { seller: seller._id } },
+            {
+              $group: {
+                _id: null,
+                count: { $sum: 1 },
+                average: { $avg: '$rating' },
+              },
+            },
+          ])
+          .next(),
+        db
+          .collection('reviews')
+          .find({ seller: seller._id }, { projection: { buyer: 0, deal: 0 } })
+          .sort({ createdAt: -1 })
+          .limit(20)
+          .toArray(),
+      ])
+    const platformCounts = Object.fromEntries(
+      platformRows.map(({ _id: network, count }) => [network, count]),
+    )
+    const totalListings = Object.values(platformCounts).reduce(
+      (total, count) => total + count,
+      0,
+    )
+    const total = selectedPlatform
+      ? platformCounts[selectedPlatform] || 0
+      : totalListings
     res.json({
-      seller: publicUser(seller),
+      seller: {
+        ...publicUser(seller),
+        joinedAt: seller.createdAt || null,
+      },
       items: rows,
-      stats: stats || { completed: 0, volume: 0 },
+      stats: {
+        completed: stats?.completed || 0,
+        volume: stats?.volume || 0,
+        listings: totalListings,
+      },
+      reviewSummary: {
+        average: ratingSummary?.average || 0,
+        count: ratingSummary?.count || 0,
+      },
       reviews,
+      platformCounts,
+      total,
+      page,
+      pageSize,
     })
   })
   router.get('/media/:id', async (req, res) => {

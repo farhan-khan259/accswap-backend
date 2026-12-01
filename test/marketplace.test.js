@@ -190,6 +190,15 @@ test(
         confirmed: true,
       }),
     )
+    const initialProfile = ok(
+      await viewer('/seller/' + sellerUser._id + '?page=1'),
+    )
+    assert.equal(initialProfile.seller.email, undefined)
+    assert.equal(initialProfile.seller.phone, undefined)
+    assert.equal(initialProfile.stats.listings, 1)
+    assert.equal(initialProfile.platformCounts.tiktok, 1)
+    assert.equal(initialProfile.items[0]._id, row._id)
+    assert.equal(initialProfile.reviewSummary.count, 0)
     const live = ok(await viewer('/listings/' + row._id))
     assert.equal(live.proof, undefined)
     assert.equal(live.status, 'live')
@@ -477,10 +486,10 @@ test(
       )._id,
       review._id,
     )
-    assert.equal(
-      ok(await viewer('/seller/' + sellerUser._id)).reviews[0].rating,
-      5,
-    )
+    const reviewedProfile = ok(await viewer('/seller/' + sellerUser._id))
+    assert.equal(reviewedProfile.reviews[0].rating, 5)
+    assert.equal(reviewedProfile.reviewSummary.average, 5)
+    assert.equal(reviewedProfile.reviewSummary.count, 1)
     assert.ok(
       ok(await viewer('/top-sellers')).some(
         (row) => row.seller._id === sellerUser._id,
@@ -521,6 +530,13 @@ test(
         confirmed: true,
       }),
     )
+    const filteredProfile = ok(
+      await viewer(
+        '/seller/' + sellerUser._id + '?platform=youtube&page=1',
+      ),
+    )
+    assert.equal(filteredProfile.total, 1)
+    assert.equal(filteredProfile.items[0]._id, youtube._id)
     assert.equal(
       ok(
         await viewer(
