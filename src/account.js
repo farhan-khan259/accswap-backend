@@ -5,6 +5,19 @@ import { signedIn } from './auth.js'
 import { kycReady, sumsub } from './services.js'
 
 const optionalText = (max) => text(max, 0)
+const identitySubmission = z.object({
+  documentType: z.enum(['aadhaar', 'pan', 'passport', 'driving_license']),
+  legalName: text(100, 2),
+  documentNumber: z
+    .string()
+    .trim()
+    .min(3)
+    .max(40)
+    .regex(/^[A-Za-z0-9 /-]+$/),
+  address: text(280, 5),
+  front: z.string().regex(/^[a-f\d]{24}$/i),
+  back: z.string().regex(/^[a-f\d]{24}$/i),
+})
 const prefs = z.object({
   alerts: z.boolean(),
   platforms: z.array(platform).max(3),
@@ -49,7 +62,11 @@ export function accountRoutes(db, client) {
     if (input.avatar)
       await required(
         db.collection('media'),
-        { _id: id(input.avatar), owner: req.user._id },
+        {
+          _id: id(input.avatar),
+          owner: req.user._id,
+          purpose: { $nin: ['identity', 'identity-upload'] },
+        },
         'Invalid profile image.',
       )
     const row = await users.findOneAndUpdate(
@@ -169,7 +186,75 @@ export function accountRoutes(db, client) {
     )
     res.json(me(row))
   })
+  router.post('/account/kyc/documents', async (req, res) => {
+    const input = json(identitySubmission, req.body)
+    if (input.front === input.back)
+      throw bad('Upload separate front and back images.')
+    if (req.user.kyc === 'verified')
+      throw bad('Your account is already verified.', 409)
+    if (req.user.identityVerification?.status === 'pending')
+      throw bad('Your identity documents are already under review.', 409)
+    const media = db.collection('media')
+    const ids = [id(input.front), id(input.back)]
+    if (
+      (await media.countDocuments({
+        _id: { $in: ids },
+        owner: req.user._id,
+        purpose: 'identity-upload',
+      })) !== ids.length
+    )
+      throw bad('One or more identity images are unavailable.')
+    const submittedAt = date()
+    const row = await client.withSession((session) =>
+      session.withTransaction(async () => {
+        const marked = await media.updateMany(
+          {
+            _id: { $in: ids },
+            owner: req.user._id,
+            purpose: 'identity-upload',
+          },
+          {
+            $set: { purpose: 'identity' },
+            $unset: { expiresAt: '' },
+          },
+          { session },
+        )
+        if (marked.modifiedCount !== ids.length)
+          throw bad('One or more identity images are no longer available.', 409)
+        const updated = await users.findOneAndUpdate(
+          {
+            _id: req.user._id,
+            kyc: { $ne: 'verified' },
+            'identityVerification.status': { $ne: 'pending' },
+          },
+          {
+            $set: {
+              kyc: 'pending',
+              identityVerification: {
+                ...input,
+                front: ids[0],
+                back: ids[1],
+                status: 'pending',
+                submittedAt,
+                reviewNote: '',
+              },
+            },
+          },
+          { session, returnDocument: 'after' },
+        )
+        if (!updated)
+          throw bad(
+            'Your verification status changed. Reload and retry.',
+            409,
+          )
+        return updated
+      }),
+    )
+    res.status(201).json(me(row))
+  })
   router.post('/account/kyc/start', async (req, res) => {
+    if (req.user.identityVerification)
+      throw bad('Use the manual identity review flow for this account.', 409)
     if (!kycReady())
       throw bad(
         'Identity verification is awaiting provider configuration.',
@@ -196,6 +281,8 @@ export function accountRoutes(db, client) {
     res.json({ url: url.toString() })
   })
   router.post('/account/kyc/refresh', async (req, res) => {
+    if (req.user.identityVerification)
+      throw bad('Use the manual identity review flow for this account.', 409)
     if (!kycReady())
       throw bad(
         'Identity verification is awaiting provider configuration.',

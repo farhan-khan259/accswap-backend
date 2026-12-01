@@ -247,6 +247,58 @@ test(
       ).country,
       'PK',
     )
+    const identityImage = async (request, filename) => {
+      const form = new FormData()
+      form.set('file', new Blob([png], { type: 'image/png' }), filename)
+      form.set('purpose', 'identity')
+      return ok(await request('/media', form))._id
+    }
+    const [front, back] = await Promise.all([
+      identityImage(buyer, 'front.png'),
+      identityImage(buyer, 'back.png'),
+    ])
+    const submitted = ok(
+      await buyer('/account/kyc/documents', {
+        documentType: 'aadhaar',
+        legalName: 'Buyer Test',
+        documentNumber: '1234-5678-9012',
+        address: '12 Example Street, Test City',
+        front,
+        back,
+      }),
+    )
+    assert.equal(submitted.kyc, 'pending')
+    assert.equal(submitted.identityVerificationStatus, 'pending')
+    assert.equal((await viewer('/media/' + front)).status, 404)
+    assert.equal((await seller('/media/' + front)).status, 404)
+    assert.deepEqual(ok(await admin('/media/' + front)), new Uint8Array(png))
+    assert.equal(
+      (
+        await seller('/admin/users/' + buyerUser._id + '/identity')
+      ).status,
+      403,
+    )
+    const identityReview = ok(
+      await admin('/admin/users/' + buyerUser._id + '/identity'),
+    )
+    assert.equal(identityReview.documentNumber, '1234-5678-9012')
+    ok(
+      await admin('/admin/users/' + buyerUser._id, {
+        action: 'approve_kyc',
+      }),
+    )
+    assert.equal(
+      ok(
+        await buyer(
+          '/account/kyc/details',
+          { country: 'PK' },
+          'PUT',
+        ),
+      ).kyc,
+      'verified',
+    )
+    assert.equal((await buyer('/media/' + front)).status, 404)
+    assert.equal((await admin('/media/' + back)).status, 404)
     assert.equal(ok(await buyer('/account/delivery')).preferences.email, false)
     const support = ok(await buyer('/chat/support', {}))
     ok(

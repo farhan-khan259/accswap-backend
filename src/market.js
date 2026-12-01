@@ -383,6 +383,14 @@ export function marketRoutes(db, settings) {
     const site = await settings()
     const siteAsset = [site.logo, site.heroImage].includes(req.params.id)
     const owner = same(req.user?._id, file.owner)
+    if (file.purpose?.startsWith('identity')) {
+      if (!owner && req.user?.role !== 'admin')
+        throw bad('Image not found.', 404)
+      return res
+        .type(file.mime)
+        .set('Cache-Control', 'private, no-store')
+        .send(file.bytes.buffer)
+    }
     const reviewer = ['admin', 'moderator'].includes(req.user?.role)
     const publicListing =
       !owner &&
@@ -435,6 +443,9 @@ export function marketRoutes(db, settings) {
       .send(file.bytes.buffer)
   })
   router.post('/media', signedIn, upload.single('file'), async (req, res) => {
+    const purpose = req.body?.purpose || 'general'
+    if (!['general', 'identity'].includes(purpose))
+      throw bad('Invalid upload purpose.')
     const buffer = req.file?.buffer
     const mime =
       buffer &&
@@ -459,6 +470,12 @@ export function marketRoutes(db, settings) {
       owner: req.user._id,
       mime,
       bytes: buffer,
+      ...(purpose === 'identity'
+        ? {
+            purpose: 'identity-upload',
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          }
+        : {}),
       createdAt: date(),
     })
     res.status(201).json({ _id: result.insertedId })
@@ -611,6 +628,7 @@ export function marketRoutes(db, settings) {
       (await media.countDocuments({
         _id: { $in: uploads.map(id) },
         owner: req.user._id,
+        purpose: { $nin: ['identity', 'identity-upload'] },
       })) !== uploads.length
     )
       throw bad('One or more attachments are unavailable.')

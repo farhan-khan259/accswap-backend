@@ -49,6 +49,8 @@ const tables = {
     verified: 1,
     tier: 1,
     country: 1,
+    'identityVerification.status': 1,
+    'identityVerification.submittedAt': 1,
     createdAt: 1,
   },
   deals: {
@@ -195,12 +197,23 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
     ])
     res.json({ items, total, page, pageSize: 25 })
   })
+  router.get('/users/:id/identity', ownerOnly, async (req, res) => {
+    const user = await required(users, { _id: id(req.params.id) })
+    if (user.identityVerification?.status !== 'pending')
+      throw bad('No identity submission is awaiting review.', 404)
+    await audit(req.user._id, 'user.identity.viewed', user._id)
+    res.json(user.identityVerification)
+  })
   router.put('/settings', ownerOnly, async (req, res) => {
     const config = json(settingsSchema, req.body)
     for (const asset of [config.logo, config.heroImage].filter(Boolean)) {
       await required(
         db.collection('media'),
-        { _id: id(asset), owner: req.user._id },
+        {
+          _id: id(asset),
+          owner: req.user._id,
+          purpose: { $nin: ['identity', 'identity-upload'] },
+        },
         'Brand asset is unavailable.',
       )
     }
@@ -343,29 +356,110 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
           'moderator',
           'user',
           'verify_demo',
+          'approve_kyc',
+          'reject_kyc',
         ]),
         note: text(650, 0).optional(),
       }),
       req.body,
     )
     const user = await required(users, { _id: id(req.params.id) })
+    if (['approve_kyc', 'reject_kyc'].includes(input.action)) {
+      if (req.user.role !== 'admin')
+        throw bad('Full admin access required.', 403)
+      if (user.identityVerification?.status !== 'pending')
+        throw bad('This identity submission is not awaiting review.', 409)
+      if (input.action === 'reject_kyc' && !input.note?.trim())
+        throw bad('Add a reason for rejecting the identity submission.')
+    }
     if (same(user._id, req.user._id) || user.role === 'admin')
       throw bad('Admin accounts cannot be changed here.', 403)
     if (input.action === 'verify_demo' && !demo)
       throw bad('Demo verification is unavailable.', 403)
+    if (
+      input.action === 'verify_demo' &&
+      user.identityVerification?.status === 'pending'
+    )
+      throw bad('Review the submitted identity documents instead.', 409)
     const changes = {
       block: { blocked: true },
       unblock: { blocked: false },
       moderator: { role: 'moderator' },
       user: { role: 'user' },
       verify_demo: { kyc: 'verified' },
+      approve_kyc: {
+        kyc: 'verified',
+        identityVerification: {
+          documentType: user.identityVerification.documentType,
+          status: 'verified',
+          submittedAt: user.identityVerification.submittedAt,
+          reviewedAt: date(),
+          reviewedBy: req.user._id,
+          reviewNote: '',
+        },
+      },
+      reject_kyc: {
+        kyc: 'retry',
+        identityVerification: {
+          documentType: user.identityVerification.documentType,
+          status: 'rejected',
+          submittedAt: user.identityVerification.submittedAt,
+          reviewedAt: date(),
+          reviewedBy: req.user._id,
+          reviewNote: input.note.trim(),
+        },
+      },
     }[input.action]
     await transact(client, async (session) => {
-      await users.updateOne(
-        { _id: user._id, role: { $ne: 'admin' } },
+      const filter = { _id: user._id, role: { $ne: 'admin' } }
+      if (['approve_kyc', 'reject_kyc'].includes(input.action)) {
+        filter['identityVerification.status'] = 'pending'
+        filter['identityVerification.front'] = user.identityVerification.front
+        filter['identityVerification.back'] = user.identityVerification.back
+      }
+      const updated = await users.updateOne(
+        filter,
         { $set: changes },
         { session },
       )
+      if (
+        ['approve_kyc', 'reject_kyc'].includes(input.action) &&
+        !updated.modifiedCount
+      )
+        throw bad('This identity submission has changed. Reload and retry.', 409)
+      if (['approve_kyc', 'reject_kyc'].includes(input.action)) {
+        await db.collection('media').deleteMany(
+          {
+            _id: {
+              $in: [
+                user.identityVerification.front,
+                user.identityVerification.back,
+              ],
+            },
+            owner: user._id,
+            purpose: 'identity',
+          },
+          { session },
+        )
+        if (input.action === 'approve_kyc')
+          await listings.updateMany(
+            { owner: user._id },
+            { $set: { verifiedSeller: true } },
+            { session },
+          )
+        await notify(
+          db,
+          user._id,
+          input.action === 'approve_kyc'
+            ? 'Identity verification approved'
+            : 'Identity verification needs another submission',
+          input.action === 'approve_kyc'
+            ? 'Your identity check is complete.'
+            : input.note.trim(),
+          '/app/kyc',
+          session,
+        )
+      }
       if (input.action === 'verify_demo')
         await listings.updateMany(
           { owner: user._id },

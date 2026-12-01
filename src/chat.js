@@ -233,6 +233,7 @@ export function chatRoutes(db, client, settings) {
       await required(db.collection('media'), {
         _id: id(input.image),
         owner: req.user._id,
+        purpose: { $nin: ['identity', 'identity-upload'] },
       })
     res.status(201).json(await sendMessage(thread, req.user._id, input))
   })

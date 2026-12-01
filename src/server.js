@@ -73,7 +73,10 @@ const indexes = {
   reviews: [[{ deal: 1 }, { unique: true }], [{ seller: 1, createdAt: -1 }]],
   favorites: [[{ user: 1, listing: 1 }, { unique: true }]],
   reports: [[{ listing: 1, user: 1 }, { unique: true }]],
-  media: [[{ owner: 1, createdAt: -1 }]],
+  media: [
+    [{ owner: 1, createdAt: -1 }],
+    [{ expiresAt: 1 }, { expireAfterSeconds: 0 }],
+  ],
   deals: [
     [{ buyer: 1, createdAt: -1 }],
     [{ seller: 1, createdAt: -1 }],

@@ -122,6 +122,11 @@ export const me = (u) => ({
   country: u.country,
   phone: u.phone,
   verified: u.verified,
+  identityVerificationStatus: u.identityVerification?.status || 'unverified',
+  identityReviewNote:
+    u.identityVerification?.status === 'rejected'
+      ? u.identityVerification.reviewNote
+      : '',
   referralCode: u.referralCode,
 })
 export const cookie = {
