@@ -1,0 +1,522 @@
+import { Router } from 'express'
+import { z } from 'zod'
+import {
+  bad,
+  cents,
+  date,
+  demo,
+  id,
+  json,
+  money,
+  requireClean,
+  required,
+  same,
+  settingsSchema,
+  text,
+} from './core.js'
+import { adminOnly, ownerOnly, signedIn } from './auth.js'
+import { listingNotice, notify } from './market.js'
+import {
+  finishPayout,
+  reconcilePayment,
+  resolveDeal,
+  transact,
+} from './deals.js'
+
+const tables = {
+  listings: {
+    proof: 1,
+    status: 1,
+    title: 1,
+    description: 1,
+    category: 1,
+    url: 1,
+    platform: 1,
+    createdAt: 1,
+    owner: 1,
+    verification: 1,
+    featured: 1,
+    price: 1,
+    reviewNote: 1,
+  },
+  users: {
+    name: 1,
+    username: 1,
+    email: 1,
+    role: 1,
+    blocked: 1,
+    kyc: 1,
+    verified: 1,
+    tier: 1,
+    country: 1,
+    createdAt: 1,
+  },
+  deals: {
+    title: 1,
+    status: 1,
+    price: 1,
+    fee: 1,
+    mode: 1,
+    buyer: 1,
+    seller: 1,
+    listing: 1,
+    releaseAt: 1,
+    createdAt: 1,
+    timeline: 1,
+  },
+  payments: { user: 1, method: 1, amount: 1, status: 1, createdAt: 1 },
+  payouts: {
+    user: 1,
+    network: 1,
+    destination: 1,
+    amount: 1,
+    status: 1,
+    settlement: 1,
+    createdAt: 1,
+  },
+  tickets: {
+    user: 1,
+    subject: 1,
+    message: 1,
+    status: 1,
+    response: 1,
+    createdAt: 1,
+    type: 1,
+  },
+  reports: { listing: 1, user: 1, reason: 1, status: 1, createdAt: 1 },
+  audit: { actor: 1, action: 1, target: 1, createdAt: 1 },
+}
+export function adminRoutes(db, client, settings, sendDealMessage) {
+  const router = Router()
+  router.use(signedIn, adminOnly)
+  const listings = db.collection('listings'),
+    users = db.collection('users')
+  const audit = (actor, action, target, session) =>
+    db
+      .collection('audit')
+      .insertOne({ actor, action, target, createdAt: date() }, { session })
+  router.get('/overview', async (_req, res) => {
+    const [
+      users,
+      listings,
+      pending,
+      deals,
+      disputes,
+      payouts,
+      tickets,
+      volume,
+      recent,
+    ] = await Promise.all([
+      db.collection('users').countDocuments(),
+      db.collection('listings').countDocuments({ status: 'live' }),
+      db.collection('listings').countDocuments({ status: 'pending' }),
+      db.collection('deals').countDocuments(),
+      db.collection('deals').countDocuments({ status: 'disputed' }),
+      db.collection('payouts').countDocuments({ status: 'pending' }),
+      db.collection('tickets').countDocuments({ status: 'open' }),
+      db
+        .collection('deals')
+        .aggregate([
+          { $match: { status: 'complete' } },
+          {
+            $group: {
+              _id: null,
+              total: { $sum: '$price' },
+              fees: { $sum: '$fee' },
+            },
+          },
+        ])
+        .toArray(),
+      db
+        .collection('audit')
+        .find({})
+        .sort({ createdAt: -1 })
+        .limit(8)
+        .toArray(),
+    ])
+    res.json({
+      users,
+      listings,
+      pending,
+      deals,
+      disputes,
+      payouts,
+      tickets,
+      volume: volume[0]?.total || 0,
+      fees: volume[0]?.fees || 0,
+      recent,
+    })
+  })
+  router.get('/records/:table', async (req, res) => {
+    const { table } = req.params
+    if (!Object.hasOwn(tables, table)) throw bad('Unknown admin section.', 404)
+    if (
+      ['payments', 'payouts', 'audit'].includes(table) &&
+      req.user.role !== 'admin'
+    )
+      throw bad('Full admin access required.', 403)
+    const filter = {}
+    if (
+      typeof req.query.status === 'string' &&
+      !['users', 'audit'].includes(table)
+    )
+      filter.status = req.query.status.slice(0, 40)
+    if (typeof req.query.q === 'string' && req.query.q.trim()) {
+      const q = req.query.q
+        .trim()
+        .slice(0, 90)
+        .split('')
+        .map((ch) => (/[a-zA-Z0-9 ]/.test(ch) ? ch : '\\' + ch))
+        .join('')
+      const fields = {
+        users: ['name', 'username', 'email'],
+        listings: ['title', 'url'],
+        deals: ['title'],
+        tickets: ['subject'],
+        reports: ['reason'],
+        payments: ['method'],
+        payouts: ['destination'],
+        audit: ['action'],
+      }[table]
+      filter.$or = fields.map((field) => ({
+        [field]: { $regex: q, $options: 'i' },
+      }))
+    }
+    const page = Math.min(100000, Math.max(1, cents(req.query.page, 1)))
+    const collection = db.collection(table)
+    const [items, total] = await Promise.all([
+      collection
+        .find(filter, { projection: tables[table] })
+        .sort({ createdAt: -1, _id: 1 })
+        .skip((page - 1) * 25)
+        .limit(25)
+        .toArray(),
+      collection.countDocuments(filter),
+    ])
+    res.json({ items, total, page, pageSize: 25 })
+  })
+  router.put('/settings', ownerOnly, async (req, res) => {
+    const config = json(settingsSchema, req.body)
+    for (const asset of [config.logo, config.heroImage].filter(Boolean)) {
+      await required(
+        db.collection('media'),
+        { _id: id(asset), owner: req.user._id },
+        'Brand asset is unavailable.',
+      )
+    }
+    await transact(client, async (session) => {
+      await db
+        .collection('settings')
+        .updateOne({ _id: 'site' }, { $set: config }, { upsert: true, session })
+      await audit(req.user._id, 'settings.updated', 'site', session)
+    })
+    res.json(config)
+  })
+  router.put('/listings/:id', async (req, res) => {
+    const input = json(
+      z.object({
+        title: text(90, 3),
+        description: text(3500, 0),
+        category: text(30),
+        price: money,
+      }),
+      req.body,
+    )
+    requireClean(input.title)
+    requireClean(input.description)
+    if (!(await settings()).categories.includes(input.category))
+      throw bad('Select an available category.')
+    const listingId = id(req.params.id)
+    const actor = req.user._id
+    const next = await transact(client, async (session) => {
+      const listing = await listings.findOneAndUpdate(
+        {
+          _id: listingId,
+          status: { $in: ['pending', 'live', 'rejected', 'hidden'] },
+        },
+        { $set: { ...input, updatedAt: date() } },
+        { session, returnDocument: 'after' },
+      )
+      if (!listing)
+        throw bad('This listing cannot be edited in its current state.', 409)
+      await audit(actor, 'listing.edited', listingId, session)
+      await notify(
+        db,
+        listing.owner,
+        'Listing updated',
+        listing.title,
+        '/app/listings',
+        session,
+      )
+      return listing
+    })
+    res.json(next)
+  })
+  router.post('/listings/:id', async (req, res) => {
+    const input = json(
+      z.object({
+        action: z.enum(['publish', 'reject', 'hide', 'feature', 'unfeature']),
+        confirmed: z.boolean().optional(),
+        note: text(650, 0).optional(),
+      }),
+      req.body,
+    )
+    const actor = req.user._id
+    const config = await settings()
+    const published = await transact(client, async (session) => {
+      const listing = await required(
+        listings,
+        { _id: id(req.params.id) },
+        undefined,
+        { session },
+      )
+      let update
+      if (input.action === 'publish') {
+        if (
+          listing.status !== 'pending' ||
+          !config.enabledPlatforms.includes(listing.platform)
+        )
+          throw bad(
+            'Only pending listings on enabled platforms can be published.',
+            409,
+          )
+        if (!input.confirmed)
+          throw bad(
+            'Confirm ownership proof and transfer eligibility before publishing.',
+          )
+        const seller = await required(
+          users,
+          { _id: listing.owner, blocked: { $ne: true } },
+          undefined,
+          { session },
+        )
+        update = {
+          status: 'live',
+          verifiedAt: date(),
+          verifiedSeller: seller.kyc === 'verified',
+          reviewNote: '',
+          publishedAt: date(),
+        }
+      } else if (['reject', 'hide'].includes(input.action)) {
+        const expected = input.action === 'reject' ? 'pending' : 'live'
+        if (listing.status !== expected)
+          throw bad('That action is unavailable for this status.', 409)
+        if (!input.note?.trim()) throw bad('Add a reason for the seller.')
+        update = {
+          status: input.action === 'reject' ? 'rejected' : 'hidden',
+          reviewNote: input.note,
+        }
+      } else {
+        if (listing.status !== 'live')
+          throw bad('Only live listings can be featured.')
+        update = { featured: input.action === 'feature' }
+      }
+      const next = await listings.findOneAndUpdate(
+        { _id: listing._id },
+        { $set: { ...update, updatedAt: date() } },
+        { session, returnDocument: 'after' },
+      )
+      if (update.status && listing.notifyListingUpdates !== false)
+        await notify(
+          db,
+          listing.owner,
+          'Listing ' + update.status,
+          input.note || listing.title,
+          '/app/listings',
+          session,
+        )
+      await audit(actor, 'listing.' + input.action, listing._id, session)
+      return next
+    })
+    if (input.action === 'publish')
+      await listingNotice(db, published).catch((error) =>
+        console.error('Listing alert delivery failed:', error.name),
+      )
+    res.json(published)
+  })
+  router.post('/users/:id', ownerOnly, async (req, res) => {
+    const input = json(
+      z.object({
+        action: z.enum([
+          'block',
+          'unblock',
+          'moderator',
+          'user',
+          'verify_demo',
+        ]),
+        note: text(650, 0).optional(),
+      }),
+      req.body,
+    )
+    const user = await required(users, { _id: id(req.params.id) })
+    if (same(user._id, req.user._id) || user.role === 'admin')
+      throw bad('Admin accounts cannot be changed here.', 403)
+    if (input.action === 'verify_demo' && !demo)
+      throw bad('Demo verification is unavailable.', 403)
+    const changes = {
+      block: { blocked: true },
+      unblock: { blocked: false },
+      moderator: { role: 'moderator' },
+      user: { role: 'user' },
+      verify_demo: { kyc: 'verified' },
+    }[input.action]
+    await transact(client, async (session) => {
+      await users.updateOne(
+        { _id: user._id, role: { $ne: 'admin' } },
+        { $set: changes },
+        { session },
+      )
+      if (input.action === 'verify_demo')
+        await listings.updateMany(
+          { owner: user._id },
+          { $set: { verifiedSeller: true } },
+          { session },
+        )
+      if (input.action === 'block') {
+        await db
+          .collection('sessions')
+          .deleteMany({ user: user._id }, { session })
+        await listings.updateMany(
+          { owner: user._id, status: 'live' },
+          {
+            $set: { status: 'hidden', reviewNote: 'Seller account suspended.' },
+          },
+          { session },
+        )
+      }
+      await audit(req.user._id, 'user.' + input.action, user._id, session)
+    })
+    res.json({ ok: true })
+  })
+  router.post('/deals/:id', ownerOnly, async (req, res) => {
+    const input = json(
+      z.object({
+        action: z.enum(['release', 'refund', 'resume']),
+        note: text(900, 5),
+      }),
+      req.body,
+    )
+    const deal = await resolveDeal(
+      db,
+      client,
+      id(req.params.id),
+      input.action,
+      req.user._id,
+      input.note,
+    )
+    res.json(deal)
+  })
+  router.get('/deals/:id/messages', async (req, res) => {
+    const deal = await required(db.collection('deals'), {
+      _id: id(req.params.id),
+    })
+    const thread = await db
+      .collection('threads')
+      .findOne({ kind: 'deal', source: deal._id })
+    if (!thread) return res.json([])
+    const rows = await db
+      .collection('messages')
+      .find({ thread: thread._id })
+      .sort({ _id: -1 })
+      .limit(100)
+      .toArray()
+    const people = await users
+      .find({ _id: { $in: thread.members } }, { projection: { name: 1 } })
+      .toArray()
+    await audit(req.user._id, 'deal.messages.viewed', deal._id)
+    res.json(
+      rows.reverse().map((row) => ({
+        ...row,
+        name:
+          people.find((person) => same(person._id, row.sender))?.name ||
+          (row.staff ? 'Accswap team' : 'Marketplace user'),
+      })),
+    )
+  })
+  router.post('/deals/:id/messages', async (req, res) => {
+    const deal = await required(db.collection('deals'), {
+      _id: id(req.params.id),
+    })
+    const { body } = json(z.object({ body: text(1800, 1) }), req.body)
+    res.status(201).json(await sendDealMessage(deal, req.user._id, body))
+  })
+  router.post('/payments/:id', ownerOnly, async (req, res) => {
+    const payment = await required(db.collection('payments'), {
+      _id: id(req.params.id),
+    })
+    const result = await reconcilePayment(db, client, payment)
+    await audit(req.user._id, 'payment.checked', payment._id)
+    res.json(result)
+  })
+  router.post('/payouts/:id', ownerOnly, async (req, res) => {
+    const input = json(
+      z.object({
+        status: z.enum(['paid', 'rejected']),
+        reference: text(240, 5),
+      }),
+      req.body,
+    )
+    const payoutId = id(req.params.id)
+    await finishPayout(
+      db,
+      client,
+      payoutId,
+      input.status,
+      input.reference,
+      req.user._id,
+    )
+    res.json({ ok: true })
+  })
+  router.post('/tickets/:id', async (req, res) => {
+    const input = json(
+      z.object({
+        status: z.enum(['open', 'resolved']),
+        response: text(2000, 3),
+      }),
+      req.body,
+    )
+    await transact(client, async (session) => {
+      const ticket = await required(
+        db.collection('tickets'),
+        { _id: id(req.params.id) },
+        undefined,
+        { session },
+      )
+      await db
+        .collection('tickets')
+        .updateOne(
+          { _id: ticket._id },
+          { $set: { ...input, updatedAt: date() } },
+          { session },
+        )
+      await notify(
+        db,
+        ticket.user,
+        'Support replied',
+        ticket.subject,
+        '/app/support',
+        session,
+      )
+      await audit(req.user._id, 'ticket.' + input.status, ticket._id, session)
+    })
+    res.json({ ok: true })
+  })
+  router.post('/reports/:id', async (req, res) => {
+    const reportId = id(req.params.id)
+    await transact(client, async (session) => {
+      await required(db.collection('reports'), { _id: reportId }, undefined, {
+        session,
+      })
+      await db
+        .collection('reports')
+        .updateOne(
+          { _id: reportId },
+          { $set: { status: 'resolved', reviewedAt: date() } },
+          { session },
+        )
+      await audit(req.user._id, 'report.resolved', reportId, session)
+    })
+    res.json({ ok: true })
+  })
+  return router
+}

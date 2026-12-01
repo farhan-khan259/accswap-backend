@@ -1,0 +1,240 @@
+import { Router } from 'express'
+import { EventEmitter } from 'node:events'
+import { z } from 'zod'
+import {
+  bad,
+  date,
+  id,
+  json,
+  publicUser,
+  requireClean,
+  required,
+  same,
+  text,
+} from './core.js'
+import { signedIn } from './auth.js'
+import { transact } from './deals.js'
+import { notify } from './market.js'
+
+export function chatRoutes(db, client, settings) {
+  const router = Router()
+  const threads = db.collection('threads'),
+    messages = db.collection('messages'),
+    users = db.collection('users')
+  const events = new EventEmitter()
+  events.setMaxListeners(0)
+  const threadFor = (thread, user) =>
+    required(
+      threads,
+      { _id: id(thread), members: user },
+      'Conversation not found.',
+    )
+  async function getThread(kind, source, members, title, session) {
+    const key = [kind, source, ...members.map(String).sort()].join(':')
+    return threads.findOneAndUpdate(
+      { key },
+      {
+        $setOnInsert: {
+          kind,
+          source,
+          members,
+          title,
+          createdAt: date(),
+          updatedAt: date(),
+          seen: {},
+        },
+      },
+      { upsert: true, returnDocument: 'after', session },
+    )
+  }
+  router.use('/chat', signedIn)
+  router.get('/chat', async (req, res) => {
+    const rows = await threads
+      .find({ members: req.user._id })
+      .sort({ updatedAt: -1 })
+      .limit(100)
+      .toArray()
+    const members = await users
+      .find({ _id: { $in: rows.flatMap((row) => row.members) } })
+      .toArray()
+    const dealIds = rows
+      .filter((row) => row.kind === 'deal')
+      .map((row) => row.source)
+    const dealRows = await db
+      .collection('deals')
+      .find(
+        { _id: { $in: dealIds } },
+        { projection: { status: 1, releaseAt: 1 } },
+      )
+      .toArray()
+    res.json(
+      rows.map((row) => ({
+        ...row,
+        dealStage: dealRows.find((deal) => same(deal._id, row.source))?.status,
+        people: row.members
+          .map((key) => members.find((user) => same(user._id, key)))
+          .filter(Boolean)
+          .map(publicUser),
+      })),
+    )
+  })
+  router.post('/chat/support', async (req, res) => {
+    const operator = await users.findOne(
+      { role: 'admin', blocked: { $ne: true }, _id: { $ne: req.user._id } },
+      { sort: { _id: 1 } },
+    )
+    if (!operator)
+      throw bad('Use a support ticket to contact the Accswap team.', 503)
+    res.json(
+      await getThread(
+        'support',
+        operator._id,
+        [req.user._id, operator._id],
+        'Accswap support',
+      ),
+    )
+  })
+  router.post('/chat/inquiry/:id', async (req, res) => {
+    const { agreed } = json(z.object({ agreed: z.literal(true) }), req.body)
+    const listing = await required(db.collection('listings'), {
+      _id: id(req.params.id),
+      status: 'live',
+      platform: { $in: (await settings()).enabledPlatforms },
+    })
+    if (listing.demoOnly)
+      throw bad('This example listing does not accept messages.')
+    if (same(listing.owner, req.user._id)) throw bad('You own this listing.')
+    if (agreed)
+      await users.updateOne(
+        { _id: req.user._id },
+        { $set: { guidelinesAcceptedAt: date() } },
+      )
+    res.json(
+      await getThread(
+        'inquiry',
+        listing._id,
+        [req.user._id, listing.owner],
+        listing.title,
+      ),
+    )
+  })
+  router.get('/chat/:id', async (req, res) => {
+    const thread = await threadFor(req.params.id, req.user._id)
+    const people = await users.find({ _id: { $in: thread.members } }).toArray()
+    res.json({ ...thread, people: people.map(publicUser) })
+  })
+  router.get('/chat/:id/messages', async (req, res) => {
+    const thread = await threadFor(req.params.id, req.user._id)
+    const filter = {
+      thread: thread._id,
+      ...(req.query.before ? { _id: { $lt: id(req.query.before) } } : {}),
+    }
+    const rows = await messages
+      .find(filter)
+      .sort({ _id: -1 })
+      .limit(50)
+      .toArray()
+    if (!req.query.before)
+      await threads.updateOne(
+        { _id: thread._id },
+        { $max: { ['seen.' + req.user._id]: rows[0]?.createdAt || date() } },
+      )
+    res.json(rows.reverse())
+  })
+  router.get('/chat/:id/events', async (req, res) => {
+    const thread = await threadFor(req.params.id, req.user._id)
+    res
+      .set({
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-store',
+        'X-Accel-Buffering': 'no',
+      })
+      .flushHeaders()
+    res.write('retry: 2000\n\n')
+    const send = () => res.write('data: update\n\n')
+    const timer = setInterval(() => res.write(': keepalive\n\n'), 15000)
+    const expire = setTimeout(() => res.end(), 60000)
+    events.on(String(thread._id), send)
+    res.on('close', () => {
+      clearInterval(timer)
+      clearTimeout(expire)
+      events.off(String(thread._id), send)
+    })
+  })
+  async function sendMessage(thread, sender, input, staff = false) {
+    const message = {
+      ...input,
+      thread: thread._id,
+      sender: sender,
+      createdAt: date(),
+      ...(staff ? { staff: true } : {}),
+    }
+    await transact(client, async (session) => {
+      const row = await messages.insertOne(message, { session })
+      if (staff)
+        await db.collection('audit').insertOne(
+          {
+            actor: sender,
+            action: 'deal.message.sent',
+            target: thread.source,
+            createdAt: date(),
+          },
+          { session },
+        )
+      message._id = row.insertedId
+      await threads.updateOne(
+        { _id: thread._id },
+        {
+          $set: {
+            updatedAt: message.createdAt,
+            lastMessage: input.body || 'Image attachment',
+            lastSender: sender,
+            ...(!staff ? { ['seen.' + sender]: message.createdAt } : {}),
+          },
+        },
+        { session },
+      )
+      for (const user of thread.members.filter(
+        (member) => staff || !same(member, sender),
+      )) {
+        await notify(
+          db,
+          user,
+          'New message in ' + thread.title,
+          input.body.slice(0, 100) || 'Image attachment',
+          '/app/chat/' + thread._id,
+          session,
+        )
+      }
+    })
+    events.emit(String(thread._id))
+    return message
+  }
+  async function sendDealMessage(deal, sender, body) {
+    requireClean(body)
+    const thread = await getThread(
+      'deal',
+      deal._id,
+      [deal.buyer, deal.seller],
+      deal.title,
+    )
+    return sendMessage(thread, sender, { body }, true)
+  }
+  router.post('/chat/:id/messages', async (req, res) => {
+    const input = json(
+      z.object({ body: text(1800, 0), image: z.string().optional() }),
+      req.body,
+    )
+    if (!input.body && !input.image)
+      throw bad('Write a message or attach an image.')
+    requireClean(input.body)
+    const thread = await threadFor(req.params.id, req.user._id)
+    if (input.image)
+      await required(db.collection('media'), {
+        _id: id(input.image),
+        owner: req.user._id,
+      })
+    res.status(201).json(await sendMessage(thread, req.user._id, input))
+  })
+  return { router, getThread, sendDealMessage }
+}

@@ -1,0 +1,272 @@
+import express from 'express'
+import cookieParser from 'cookie-parser'
+import helmet from 'helmet'
+import rateLimit from 'express-rate-limit'
+import { MongoClient } from 'mongodb'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { ZodError } from 'zod'
+import { accountRoutes } from './account.js'
+import { adminRoutes } from './admin.js'
+import { authentication, authRoutes, ensureAdmin, googleReady } from './auth.js'
+import { chatRoutes } from './chat.js'
+import { bad, defaults, demo, env, origin } from './core.js'
+import { dealsRoutes, paymentAvailability } from './deals.js'
+import { deliveryRoutes, startDelivery } from './delivery.js'
+import { marketRoutes } from './market.js'
+import { kycReady } from './services.js'
+import { seed } from './seed.js'
+
+const client = new MongoClient(
+  env.MONGODB_URI || 'mongodb://127.0.0.1:27017/accswap?replicaSet=rs0',
+  {
+    serverSelectionTimeoutMS: 10000,
+    dbName: env.MONGODB_DB_NAME || undefined,
+  },
+)
+await client.connect()
+const configuredDb = client.db().databaseName
+const db = client.db(demo ? configuredDb + '_demo' : configuredDb)
+if (!demo && configuredDb.endsWith('_demo'))
+  throw new Error('Production cannot use a demo database.')
+const activeClaim = {
+  $or: [{ status: 'pending' }, { status: 'live' }, { status: 'reserved' }],
+}
+const indexes = {
+  users: [
+    [{ email: 1 }, { unique: true }],
+    [{ username: 1 }, { unique: true }],
+    [{ referralCode: 1 }, { unique: true }],
+    [{ googleSub: 1 }, { unique: true, sparse: true }],
+    [{ referrer: 1 }],
+  ],
+  sessions: [[{ expiresAt: 1 }, { expireAfterSeconds: 0 }], [{ user: 1 }]],
+  tokens: [
+    [{ expiresAt: 1 }, { expireAfterSeconds: 0 }],
+    [{ user: 1, kind: 1 }],
+  ],
+  listings: [
+    [{ status: 1, platform: 1, createdAt: -1 }],
+    [{ status: 1, platform: 1, price: 1 }],
+    [{ owner: 1, createdAt: -1 }],
+    [
+      { claimKey: 1 },
+      {
+        unique: true,
+        partialFilterExpression: {
+          claimKey: { $type: 'string' },
+          ...activeClaim,
+        },
+      },
+    ],
+    [
+      { owner: 1, importKey: 1 },
+      {
+        unique: true,
+        partialFilterExpression: { importKey: { $type: 'string' } },
+      },
+    ],
+    [{ cover: 1 }],
+    [{ screenshots: 1 }],
+  ],
+  reviews: [[{ deal: 1 }, { unique: true }], [{ seller: 1, createdAt: -1 }]],
+  favorites: [[{ user: 1, listing: 1 }, { unique: true }]],
+  reports: [[{ listing: 1, user: 1 }, { unique: true }]],
+  media: [[{ owner: 1, createdAt: -1 }]],
+  deals: [
+    [{ buyer: 1, createdAt: -1 }],
+    [{ seller: 1, createdAt: -1 }],
+    [{ status: 1, createdAt: -1 }],
+  ],
+  threads: [[{ key: 1 }, { unique: true }], [{ members: 1, updatedAt: -1 }]],
+  messages: [[{ thread: 1, _id: -1 }], [{ image: 1 }]],
+  notifications: [
+    [{ user: 1, createdAt: -1 }],
+    [{ deliveryClaimed: 1, createdAt: 1 }],
+  ],
+  payments: [[{ user: 1, createdAt: -1 }]],
+  payouts: [
+    [{ user: 1, createdAt: -1 }],
+    [
+      { settlement: 1 },
+      { unique: true, partialFilterExpression: { status: 'paid' } },
+    ],
+  ],
+  ledger: [[{ user: 1, createdAt: -1 }]],
+  tickets: [[{ user: 1, createdAt: -1 }]],
+  audit: [[{ createdAt: -1 }]],
+}
+await Promise.all(
+  Object.entries(indexes).map(async ([collection, items]) => {
+    for (const [key, options] of items)
+      await db.collection(collection).createIndex(key, options)
+  }),
+)
+await ensureAdmin(db)
+await seed(db)
+const normalizeEnabledPlatforms = (platforms) => [
+  ...new Set([
+    ...platforms.map((value) => (value === 'telegram' ? 'tiktok' : value)),
+    'facebook',
+  ]),
+]
+const storedSiteSettings = await db.collection('settings').findOne({ _id: 'site' })
+if (storedSiteSettings) {
+  const savedPlatforms =
+    storedSiteSettings.enabledPlatforms || defaults.enabledPlatforms
+  const enabledPlatforms = normalizeEnabledPlatforms(savedPlatforms)
+  if (
+    storedSiteSettings.platformConfigVersion !== 1 ||
+    enabledPlatforms.length !== savedPlatforms.length ||
+    enabledPlatforms.some((value, index) => value !== savedPlatforms[index])
+  )
+    await db.collection('settings').updateOne(
+      { _id: 'site' },
+      {
+        $set: {
+          enabledPlatforms,
+          platformConfigVersion: 1,
+        },
+      },
+    )
+}
+if (storedSiteSettings) {
+  const updatedColors = {}
+  if (storedSiteSettings.primaryColor === '#55345d')
+    updatedColors.primaryColor = defaults.primaryColor
+  if (storedSiteSettings.accentColor === '#c9efb3')
+    updatedColors.accentColor = defaults.accentColor
+  if (Object.keys(updatedColors).length)
+    await db.collection('settings').updateOne(
+      { _id: 'site' },
+      { $set: updatedColors },
+    )
+}
+startDelivery(db)
+const settings = async () => {
+  const row = await db.collection('settings').findOne({ _id: 'site' })
+  if (!row) return structuredClone(defaults)
+  const fields = { ...row }
+  delete fields._id
+  delete fields.platformConfigVersion
+  return {
+    ...defaults,
+    ...fields,
+    enabledPlatforms: normalizeEnabledPlatforms(
+      fields.enabledPlatforms || defaults.enabledPlatforms,
+    ),
+  }
+}
+const app = express()
+app.disable('x-powered-by')
+if (env.TRUST_PROXY === '1') app.set('trust proxy', 1)
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        imgSrc: ["'self'", 'data:', 'blob:'],
+        upgradeInsecureRequests: env.NODE_ENV === 'production' ? [] : null,
+      },
+    },
+    strictTransportSecurity: env.NODE_ENV === 'production' ? undefined : false,
+  }),
+)
+app.use(
+  '/api',
+  rateLimit({
+    windowMs: 60000,
+    limit: 480,
+    message: { error: 'Slow down and try again shortly.' },
+  }),
+)
+app.use('/api', (req, res, next) => {
+  const requestOrigin = req.headers.origin
+  if (requestOrigin && requestOrigin === origin) {
+    res.setHeader('Access-Control-Allow-Origin', requestOrigin)
+    res.setHeader('Access-Control-Allow-Credentials', 'true')
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization',
+    )
+    res.setHeader(
+      'Access-Control-Allow-Methods',
+      'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    )
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204)
+  next()
+})
+app.use('/api', (req, _res, next) => {
+  if (
+    !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
+    req.headers.origin &&
+    req.headers.origin !== origin
+  )
+    throw bad('Request origin is not allowed.', 403)
+  next()
+})
+app.use(
+  '/api',
+  express.json({ limit: '96kb' }),
+  cookieParser(),
+  authentication(db),
+)
+app.get('/api/health', (_req, res) => res.json({ ok: true }))
+app.get('/api/site', async (_req, res) => {
+  const config = await settings()
+  res.json({
+    ...config,
+    demo,
+    googleReady: googleReady(),
+    kycReady: kycReady(),
+    methods: paymentAvailability(config),
+  })
+})
+const chat = chatRoutes(db, client, settings)
+app.use('/api/auth', authRoutes(db, client))
+app.use('/api/admin', adminRoutes(db, client, settings, chat.sendDealMessage))
+app.use(
+  '/api',
+  marketRoutes(db, settings),
+  chat.router,
+  deliveryRoutes(db),
+  accountRoutes(db, client),
+  dealsRoutes(db, client, settings, chat.getThread),
+)
+app.use('/api', (_req, res) =>
+  res.status(404).json({ error: 'Endpoint not found.' }),
+)
+const dist = fileURLToPath(new URL('../../frontend/dist/', import.meta.url))
+if (existsSync(join(dist, 'index.html'))) {
+  app.use(express.static(dist))
+  app.get('/{*path}', (_req, res) => res.sendFile(join(dist, 'index.html')))
+}
+app.use((error, _req, res, _next) => {
+  if (error instanceof ZodError) {
+    const issue = error.issues[0]
+    return res.status(400).json({
+      error:
+        (issue.path.length ? issue.path.join('.') + ' — ' : '') + issue.message,
+    })
+  }
+  if (error.code === 11000)
+    return res
+      .status(409)
+      .json({ error: 'This value or transaction reference is already in use.' })
+  if (error.code === 'LIMIT_FILE_SIZE')
+    return res.status(413).json({ error: 'Choose an image smaller than 2 MB.' })
+  const status = Number.isInteger(error.status) ? error.status : 500
+  if (status >= 500 && !error.status) console.error(error)
+  res.status(status).json({
+    error: status === 500 ? 'Something went wrong. Try again.' : error.message,
+  })
+})
+const port = Number(env.PORT || 3200)
+const server = app.listen(port, env.HOST || '127.0.0.1', () =>
+  console.log('Accswap listening on ' + port + ' (demo=' + demo + ')'),
+)
+for (const signal of ['SIGINT', 'SIGTERM'])
+  process.on(signal, () =>
+    server.close(() => client.close().then(() => process.exit())),
+  )

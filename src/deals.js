@@ -1,0 +1,761 @@
+import { Router } from 'express'
+import { ObjectId } from 'mongodb'
+import { z } from 'zod'
+import {
+  bad,
+  date,
+  days,
+  demo,
+  id,
+  json,
+  money,
+  required,
+  requireClean,
+  sellerModes,
+  same,
+  text,
+  fee,
+} from './core.js'
+import { signedIn } from './auth.js'
+import {
+  binanceReady,
+  cardReady,
+  checkCheckout,
+  createCheckout,
+} from './services.js'
+import { notify } from './market.js'
+
+export const buckets = ['credits', 'crypto', 'earnings']
+export const transact = (client, fn) =>
+  client.withSession((session) => session.withTransaction(() => fn(session)))
+export async function balance(db, user, session) {
+  return (
+    (await db.collection('balances').findOne({ _id: user }, { session })) || {
+      credits: 0,
+      crypto: 0,
+      earnings: 0,
+    }
+  )
+}
+export async function ledger(db, user, changes, kind, reference, session) {
+  const balances = db.collection('balances')
+  await balances.updateOne(
+    { _id: user },
+    { $setOnInsert: { credits: 0, crypto: 0, earnings: 0 } },
+    { upsert: true, session },
+  )
+  const test = { _id: user }
+  for (const [key, amount] of Object.entries(changes))
+    if (amount < 0) test[key] = { $gte: -amount }
+  const result = await balances.updateOne(test, { $inc: changes }, { session })
+  if (!result.matchedCount)
+    throw bad('Insufficient balance for this action.', 409)
+  await db
+    .collection('ledger')
+    .insertOne(
+      { user, changes, kind, reference, createdAt: date() },
+      { session },
+    )
+}
+export function splitFee(wallet, amount) {
+  const credits = Math.min(wallet.credits, amount)
+  return { credits, crypto: amount - credits }
+}
+export function paymentAvailability(config) {
+  return {
+    binance: config.enableBinance && binanceReady(),
+    card: config.enableCard && cardReady(),
+    demo,
+  }
+}
+const scope = (user) => ({ $or: [{ buyer: user }, { seller: user }] })
+const rowId = (req) => id(req.params.id)
+const mode = z.enum(['fastest', 'safest'])
+const reviewReason = text(900, 5)
+
+export async function resolveDeal(
+  db,
+  client,
+  dealId,
+  action,
+  actor,
+  note = '',
+) {
+  const deals = db.collection('deals')
+  const listings = db.collection('listings')
+  return transact(client, async (session) => {
+    const deal = await required(deals, { _id: dealId }, undefined, { session })
+    if (action === 'release') {
+      if (deal.status !== 'confirmed' || new Date(deal.releaseAt) > date())
+        throw bad('Buyer confirmation and the review period are required.', 409)
+      if (deal.mode === 'fastest')
+        await ledger(
+          db,
+          deal.seller,
+          { earnings: deal.price },
+          'sale_earnings',
+          deal._id,
+          session,
+        )
+    } else if (action === 'refund') {
+      if (['complete', 'refunded'].includes(deal.status))
+        throw bad('This deal is already closed.', 409)
+      if (deal.funded.credits || deal.funded.crypto)
+        await ledger(
+          db,
+          deal.buyer,
+          deal.funded,
+          'deal_refund',
+          deal._id,
+          session,
+        )
+    } else if (action === 'resume') {
+      if (deal.status !== 'disputed')
+        throw bad('The deal is not disputed.', 409)
+    }
+    const status = {
+      release: 'complete',
+      refund: 'refunded',
+      resume: deal.previousStatus,
+    }[action]
+    const entry = { status, at: date(), actor, note }
+    await deals.updateOne(
+      { _id: deal._id },
+      { $set: { status, updatedAt: date() }, $push: { timeline: entry } },
+      { session },
+    )
+    if (action !== 'resume') {
+      const seller =
+        action === 'refund'
+          ? await db
+              .collection('users')
+              .findOne(
+                { _id: deal.seller },
+                { session, projection: { blocked: 1 } },
+              )
+          : null
+      const listingStatus =
+        action === 'release'
+          ? 'sold'
+          : seller && !seller.blocked
+            ? 'live'
+            : 'hidden'
+      await listings.updateOne(
+        { _id: deal.listing, status: 'reserved' },
+        { $set: { status: listingStatus } },
+        { session },
+      )
+    }
+    for (const user of [deal.buyer, deal.seller])
+      await notify(
+        db,
+        user,
+        'Deal ' + status,
+        deal.title,
+        '/app/deals/' + deal._id,
+        session,
+      )
+    await db.collection('audit').insertOne(
+      {
+        actor,
+        action: 'deal.' + action,
+        target: deal._id,
+        createdAt: date(),
+      },
+      { session },
+    )
+    return { ...deal, status, timeline: [...deal.timeline, entry] }
+  })
+}
+export async function finishPayout(
+  db,
+  client,
+  payoutId,
+  status,
+  reference,
+  actor,
+) {
+  return transact(client, async (session) => {
+    const payouts = db.collection('payouts')
+    const payout = await required(
+      payouts,
+      { _id: payoutId, status: 'pending' },
+      'Payout is already processed or unavailable.',
+      { session },
+    )
+    if (status === 'paid' && !demo) {
+      const seller = await required(
+        db.collection('users'),
+        { _id: payout.user },
+        undefined,
+        { session },
+      )
+      if (seller.kyc !== 'verified' || seller.blocked)
+        throw bad('Seller identity verification is required.', 409)
+    }
+    if (status === 'rejected')
+      await ledger(
+        db,
+        payout.user,
+        { earnings: payout.amount },
+        'withdrawal_reversal',
+        payout._id,
+        session,
+      )
+    await payouts.updateOne(
+      { _id: payout._id },
+      {
+        $set: {
+          status,
+          settlement: reference,
+          reviewedBy: actor,
+          reviewedAt: date(),
+        },
+      },
+      { session },
+    )
+    await notify(
+      db,
+      payout.user,
+      'Withdrawal ' + status,
+      'Check your wallet history.',
+      '/app/wallet',
+      session,
+    )
+    await db.collection('audit').insertOne(
+      {
+        actor,
+        action: 'withdrawal.' + status,
+        target: payout._id,
+        createdAt: date(),
+      },
+      { session },
+    )
+    return { ok: true }
+  })
+}
+export async function reconcilePayment(db, client, payment) {
+  if (payment.status === 'paid') return { status: 'paid' }
+  if (payment.status !== 'pending') throw bad('Payment was not started.', 409)
+  if (
+    (payment.method === 'demo' && !demo) ||
+    (payment.method === 'binance' && !binanceReady()) ||
+    (payment.method === 'card' && !cardReady())
+  ) {
+    throw bad('Payment verification is currently unavailable.', 503)
+  }
+  const confirmed =
+    payment.method === 'demo' ? demo : await checkCheckout(payment)
+  if (!confirmed) return { status: 'pending' }
+  await transact(client, async (session) => {
+    const changed = await db
+      .collection('payments')
+      .updateOne(
+        { _id: payment._id, status: 'pending' },
+        { $set: { status: 'paid', paidAt: date() } },
+        { session },
+      )
+    if (!changed.modifiedCount) return
+    const bucket = payment.method === 'card' ? 'credits' : 'crypto'
+    await ledger(
+      db,
+      payment.user,
+      { [bucket]: payment.amount },
+      'deposit',
+      payment._id,
+      session,
+    )
+  })
+  return { status: 'paid' }
+}
+export function dealsRoutes(db, client, settings, getThread) {
+  const router = Router()
+  const deals = db.collection('deals')
+  const listings = db.collection('listings')
+  const payments = db.collection('payments')
+  const payouts = db.collection('payouts')
+  const users = db.collection('users')
+  router.use(['/deals', '/wallet', '/invoices'], signedIn)
+  router.get('/deals', async (req, res) => {
+    res.json(
+      await deals
+        .find(scope(req.user._id))
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .toArray(),
+    )
+  })
+  router.get('/deals/:id', async (req, res) => {
+    res.json(await required(deals, { _id: rowId(req), ...scope(req.user._id) }))
+  })
+  router.post('/deals', async (req, res) => {
+    const input = json(
+      z.object({ listing: z.string(), mode, expectedPrice: money }),
+      req.body,
+    )
+    const config = await settings()
+    const available = paymentAvailability(config)
+    if (!demo && !available.binance && !available.card)
+      throw bad('Checkout will open after payment setup.', 503)
+    if (!demo && input.mode === 'fastest' && !available.binance)
+      throw bad('Funded deals require Binance Pay.', 503)
+    const dealId = new ObjectId()
+    const deal = await transact(client, async (session) => {
+      const listing = await required(
+        listings,
+        {
+          _id: id(input.listing),
+          status: 'live',
+          platform: { $in: config.enabledPlatforms },
+        },
+        'This listing is no longer available.',
+        { session },
+      )
+      if (listing.demoOnly)
+        throw bad(
+          'This is an example listing. Publish your own listing to test deals.',
+        )
+      if (same(listing.owner, req.user._id))
+        throw bad('You cannot buy your own listing.')
+      if (listing.price !== input.expectedPrice)
+        throw bad('Price changed. Reload the listing before continuing.', 409)
+      const seller = await required(
+        users,
+        { _id: listing.owner, blocked: { $ne: true } },
+        undefined,
+        { session },
+      )
+      if (!sellerModes(seller).includes(input.mode))
+        throw bad('The seller does not accept this deal type.', 409)
+      if (!demo && seller.kyc !== 'verified')
+        throw bad(
+          'The seller must verify their identity before accepting paid deals.',
+          409,
+        )
+      const tier =
+        req.user.tier === 'reseller' && req.user.resellerUntil > date()
+          ? 'reseller'
+          : req.user.kyc === 'verified'
+            ? 'verified'
+            : 'standard'
+      const charge = fee(listing.price, config.fees, tier)
+      const wallet = await balance(db, req.user._id, session)
+      const funded = splitFee(wallet, charge)
+      if (input.mode === 'fastest') funded.crypto += listing.price
+      const createdAt = date()
+      const row = {
+        _id: dealId,
+        listing: listing._id,
+        buyer: req.user._id,
+        seller: listing.owner,
+        title: listing.title,
+        platform: listing.platform,
+        price: listing.price,
+        fee: charge,
+        mode: input.mode,
+        funded,
+        holdDays: config.holdDays,
+        status: 'funded',
+        createdAt,
+        updatedAt: createdAt,
+        timeline: [{ status: 'funded', at: createdAt, actor: req.user._id }],
+      }
+      await ledger(
+        db,
+        req.user._id,
+        { credits: -funded.credits, crypto: -funded.crypto },
+        'deal_funding',
+        dealId,
+        session,
+      )
+      await deals.insertOne(row, { session })
+      await listings.updateOne(
+        { _id: listing._id },
+        { $set: { status: 'reserved' } },
+        { session },
+      )
+      await notify(
+        db,
+        seller._id,
+        'New purchase deal',
+        listing.title,
+        '/app/deals/' + dealId,
+        session,
+      )
+      return row
+    })
+    res.status(201).json(deal)
+  })
+  router.get('/deals/:id/review', async (req, res) => {
+    const deal = await required(deals, { _id: rowId(req), buyer: req.user._id })
+    const review = await db
+      .collection('reviews')
+      .findOne({ deal: deal._id, buyer: req.user._id })
+    res.json(review)
+  })
+  router.post('/deals/:id/review', async (req, res) => {
+    const deal = await required(deals, {
+      _id: rowId(req),
+      buyer: req.user._id,
+      status: 'complete',
+    })
+    const { rating, comment } = json(
+      z.object({
+        rating: z.number().int().min(1).max(5),
+        comment: text(650, 3),
+      }),
+      req.body,
+    )
+    requireClean(comment)
+    const reviews = db.collection('reviews')
+    const row = await reviews.findOneAndUpdate(
+      { deal: deal._id, buyer: req.user._id },
+      {
+        $setOnInsert: {
+          deal: deal._id,
+          buyer: deal.buyer,
+          seller: deal.seller,
+          listing: deal.title,
+          rating,
+          comment,
+          createdAt: date(),
+        },
+      },
+      { upsert: true, returnDocument: 'after' },
+    )
+    res.json(row)
+  })
+  router.post('/deals/:id/thread', async (req, res) => {
+    const deal = await required(deals, {
+      _id: rowId(req),
+      ...scope(req.user._id),
+    })
+    res.json(
+      await getThread('deal', deal._id, [deal.buyer, deal.seller], deal.title),
+    )
+  })
+  router.post('/deals/:id/action', async (req, res) => {
+    const input = json(
+      z.object({
+        action: z.enum(['sent', 'confirm', 'dispute']),
+        note: text(900, 0).optional(),
+      }),
+      req.body,
+    )
+    const dealId = rowId(req),
+      user = req.user._id
+    const row = await transact(client, async (session) => {
+      const deal = await required(
+        deals,
+        { _id: dealId, ...scope(user) },
+        undefined,
+        { session },
+      )
+      const status = {
+        sent: 'transferring',
+        confirm: 'confirmed',
+        dispute: 'disputed',
+      }[input.action]
+      let extra = {}
+      if (input.action === 'sent') {
+        if (deal.status !== 'funded' || !same(user, deal.seller))
+          throw bad('Only the seller can report a transfer at this stage.', 409)
+        extra = {
+          releaseAt: new Date(
+            Date.now() + days(deal.platform === 'youtube' ? deal.holdDays : 0),
+          ),
+        }
+      }
+      if (input.action === 'confirm') {
+        if (deal.status !== 'transferring' || !same(user, deal.buyer))
+          throw bad(
+            'Only the buyer can confirm the transfer at this stage.',
+            409,
+          )
+        if (deal.releaseAt > date())
+          throw bad('The transfer review period is still active.', 409)
+      }
+      if (input.action === 'dispute') {
+        if (!['funded', 'transferring', 'confirmed'].includes(deal.status))
+          throw bad('This deal cannot be disputed.', 409)
+        reviewReason.parse(input.note)
+        extra = { previousStatus: deal.status }
+      }
+      const next = await deals.findOneAndUpdate(
+        { _id: dealId },
+        {
+          $set: { status, ...extra, updatedAt: date() },
+          $push: {
+            timeline: {
+              status,
+              at: date(),
+              actor: user,
+              note: input.note || '',
+            },
+          },
+        },
+        { session, returnDocument: 'after' },
+      )
+      await notify(
+        db,
+        same(user, deal.buyer) ? deal.seller : deal.buyer,
+        'Deal ' + status,
+        deal.title,
+        '/app/deals/' + dealId,
+        session,
+      )
+      return next
+    })
+    res.json(row)
+  })
+  router.get('/wallet', async (req, res) => {
+    const user = req.user._id
+    const [wallet, history, topups, withdrawals, config, totals] =
+      await Promise.all([
+        balance(db, user),
+        db
+          .collection('ledger')
+          .find({ user })
+          .sort({ createdAt: -1 })
+          .limit(100)
+          .toArray(),
+        payments.find({ user }).sort({ createdAt: -1 }).limit(30).toArray(),
+        payouts.find({ user }).sort({ createdAt: -1 }).limit(30).toArray(),
+        settings(),
+        db
+          .collection('ledger')
+          .aggregate([
+            {
+              $match: {
+                user,
+                kind: {
+                  $in: [
+                    'deposit',
+                    'deal_funding',
+                    'pin',
+                    'reseller',
+                    'deal_refund',
+                  ],
+                },
+              },
+            },
+            {
+              $group: {
+                _id: null,
+                deposits: {
+                  $sum: {
+                    $cond: [
+                      { $eq: ['$kind', 'deposit'] },
+                      {
+                        $add: [
+                          { $ifNull: ['$changes.credits', 0] },
+                          { $ifNull: ['$changes.crypto', 0] },
+                        ],
+                      },
+                      0,
+                    ],
+                  },
+                },
+                spending: {
+                  $sum: {
+                    $cond: [
+                      { $ne: ['$kind', 'deposit'] },
+                      {
+                        $multiply: [
+                          -1,
+                          {
+                            $add: [
+                              { $ifNull: ['$changes.credits', 0] },
+                              { $ifNull: ['$changes.crypto', 0] },
+                            ],
+                          },
+                        ],
+                      },
+                      0,
+                    ],
+                  },
+                },
+              },
+            },
+          ])
+          .next(),
+      ])
+    res.json({
+      balances: {
+        credits: wallet.credits,
+        crypto: wallet.crypto,
+        earnings: wallet.earnings,
+      },
+      history,
+      topups,
+      withdrawals,
+      totals: {
+        deposits: totals?.deposits || 0,
+        spending: totals?.spending || 0,
+      },
+      methods: paymentAvailability(config),
+    })
+  })
+  router.post('/wallet/topups', async (req, res) => {
+    const input = json(
+      z.object({
+        method: z.enum(['binance', 'card', 'demo']),
+        amount: money.min(200),
+      }),
+      req.body,
+    )
+    const available = paymentAvailability(await settings())
+    if (!available[input.method])
+      throw bad('This payment method is currently unavailable.', 503)
+    const payment = {
+      _id: new ObjectId(),
+      user: req.user._id,
+      ...input,
+      status: 'draft',
+      createdAt: date(),
+    }
+    await payments.insertOne(payment)
+    const checkout =
+      input.method === 'demo' ? {} : await createCheckout(payment)
+    await payments.updateOne(
+      { _id: payment._id },
+      { $set: { ...checkout, status: 'pending' } },
+    )
+    res.status(201).json({ ...payment, ...checkout, status: 'pending' })
+  })
+  router.get('/wallet/topups/:id', async (req, res) => {
+    const payment = await required(payments, {
+      _id: rowId(req),
+      user: req.user._id,
+    })
+    res.json(payment)
+  })
+  router.post('/wallet/topups/:id/check', async (req, res) => {
+    const payment = await required(payments, {
+      _id: rowId(req),
+      user: req.user._id,
+    })
+    res.json(await reconcilePayment(db, client, payment))
+  })
+  router.post('/wallet/withdrawals', async (req, res) => {
+    const input = json(
+      z.object({
+        amount: money,
+        destination: z.string().regex(/^[a-zA-Z0-9]{20,100}$/),
+        network: z.enum(['BEP20', 'TRC20']),
+      }),
+      req.body,
+    )
+    const addressOk =
+      input.network === 'BEP20'
+        ? /^0x[a-f\d]{40}$/i.test(input.destination)
+        : /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(input.destination)
+    if (!addressOk)
+      throw bad('The destination address does not match that network.')
+    if (!demo && req.user.kyc !== 'verified')
+      throw bad(
+        'Complete identity verification before requesting withdrawals.',
+        403,
+      )
+    const row = {
+      _id: new ObjectId(),
+      user: req.user._id,
+      ...input,
+      status: 'pending',
+      createdAt: date(),
+    }
+    await transact(client, async (session) => {
+      await ledger(
+        db,
+        req.user._id,
+        { earnings: -input.amount },
+        'withdrawal_requested',
+        row._id,
+        session,
+      )
+      await payouts.insertOne(row, { session })
+    })
+    res.status(201).json(row)
+  })
+  router.post('/wallet/upgrade', async (req, res) => {
+    const input = json(
+      z.object({
+        kind: z.enum(['pin', 'reseller']),
+        listing: z.string().optional(),
+      }),
+      req.body,
+    )
+    const config = await settings()
+    await transact(client, async (session) => {
+      const user = await required(users, { _id: req.user._id }, undefined, {
+        session,
+      })
+      const target =
+        input.kind === 'pin'
+          ? await required(
+              listings,
+              { _id: id(input.listing), owner: user._id, status: 'live' },
+              undefined,
+              { session },
+            )
+          : null
+      if (input.kind === 'reseller' && !demo && user.kyc !== 'verified')
+        throw bad('Verify your identity first.', 403)
+      const amount =
+        input.kind === 'pin' ? config.pinPrice : config.resellerPrice
+      const funded = splitFee(await balance(db, user._id, session), amount)
+      await ledger(
+        db,
+        user._id,
+        { credits: -funded.credits, crypto: -funded.crypto },
+        input.kind,
+        target?._id || user._id,
+        session,
+      )
+      if (target)
+        await listings.updateOne(
+          { _id: target._id },
+          {
+            $set: {
+              pinnedUntil: new Date(
+                Math.max(Date.now(), +target.pinnedUntil || 0) + days(7),
+              ),
+            },
+          },
+          { session },
+        )
+      else
+        await users.updateOne(
+          { _id: user._id },
+          {
+            $set: {
+              tier: 'reseller',
+              resellerUntil: new Date(
+                Math.max(Date.now(), +user.resellerUntil || 0) + days(30),
+              ),
+            },
+          },
+          { session },
+        )
+    })
+    res.json({ ok: true })
+  })
+  router.get('/invoices', async (req, res) => {
+    const rows = await deals
+      .find({ buyer: req.user._id, status: 'complete' })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .toArray()
+    res.json(
+      rows.map((row) => ({
+        _id: row._id,
+        title: row.title,
+        price: row.price,
+        fee: row.fee,
+        date: row.updatedAt,
+        mode: row.mode,
+      })),
+    )
+  })
+  return router
+}

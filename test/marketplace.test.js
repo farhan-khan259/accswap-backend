@@ -1,0 +1,514 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { channelUrl, defaults, fee } from '../src/core.js'
+import { splitFee } from '../src/deals.js'
+import { oauthDestination } from '../src/auth.js'
+import { displayAmount } from '../../frontend/src/preferences.js'
+
+test('platform URLs are normalized and restricted to channel paths', () => {
+  assert.equal(
+    channelUrl('https://m.youtube.com/@sample/?ref=abc', 'youtube'),
+    'https://www.youtube.com/@sample',
+  )
+  assert.equal(
+    channelUrl('https://www.tiktok.com/@sample', 'tiktok'),
+    'https://www.tiktok.com/@sample',
+  )
+  assert.equal(
+    channelUrl('https://m.facebook.com/trailjournal/?ref=share', 'facebook'),
+    'https://www.facebook.com/trailjournal',
+  )
+  assert.equal(
+    channelUrl(
+      'https://www.facebook.com/profile.php?id=123456',
+      'facebook',
+    ),
+    'https://www.facebook.com/profile.php?id=123456',
+  )
+  for (const url of [
+    'https://youtube.com.evil.test/@sample',
+    'https://youtube.com/watch?v=123',
+    'https://u:p@youtube.com/@sample',
+    'http://youtube.com/@sample',
+    'https://facebook.com.evil.test/trailjournal',
+    'https://facebook.com/groups/trailjournal',
+    'https://facebook.com/profile.php',
+  ]) {
+    assert.throws(() =>
+      channelUrl(url, url.includes('facebook') ? 'facebook' : 'youtube'),
+    )
+  }
+})
+test('fees round in cents, enforce the minimum, and spend credits first', () => {
+  assert.equal(fee(1200, defaults.fees, 'standard'), 100)
+  assert.equal(fee(50099, defaults.fees, 'verified'), 2004)
+  assert.equal(fee(10000, defaults.fees, 'reseller'), 300)
+  assert.deepEqual(splitFee({ credits: 45, crypto: 350, earnings: 600 }, 100), {
+    credits: 45,
+    crypto: 55,
+  })
+})
+
+test('prices display in USD and OAuth redirects stay local', () => {
+  assert.equal(displayAmount(12345, 'USD', 1), '$123.45')
+  assert.equal(displayAmount(12345, 'PKR', 280), '$123.45')
+  assert.equal(oauthDestination('/app/wallet?paid=1'), '/app/wallet?paid=1')
+  for (const value of [
+    '//outside.test',
+    '/\t/outside.test',
+    '/\\outside.test',
+    'https://outside.test',
+  ])
+    assert.equal(oauthDestination(value), '/app')
+})
+const base = process.env.ACCSWAP_TEST_URL
+const adminEmail = process.env.ACCSWAP_TEST_ADMIN
+const adminPassword = process.env.ACCSWAP_TEST_PASSWORD
+const integration = Boolean(base && adminEmail && adminPassword)
+const jsonHeaders = { 'Content-Type': 'application/json' }
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9rkAAAAASUVORK5CYII=',
+  'base64',
+)
+function client() {
+  let cookie = ''
+  return async (path, body, method = body === undefined ? 'GET' : 'POST') => {
+    const form = body instanceof FormData
+    const response = await fetch(base + '/api' + path, {
+      method,
+      headers: {
+        ...(form ? {} : jsonHeaders),
+        ...(cookie ? { Cookie: cookie } : {}),
+      },
+      body: form ? body : body === undefined ? undefined : JSON.stringify(body),
+    })
+    if (response.headers.get('set-cookie'))
+      cookie = response.headers.get('set-cookie').split(';')[0]
+    const data = response.headers
+      .get('content-type')
+      ?.includes('application/json')
+      ? await response.json()
+      : new Uint8Array(await response.arrayBuffer())
+    return { status: response.status, data }
+  }
+}
+function ok(result) {
+  assert.ok(result.status >= 200 && result.status < 300, JSON.stringify(result))
+  return result.data
+}
+async function signup(request, role, suffix) {
+  return ok(
+    await request('/auth/register', {
+      email: role + suffix + '@test.invalid',
+      name: role + ' Test',
+      username: role + suffix,
+      password: 'test password 29123',
+      agreed: true,
+    }),
+  )
+}
+async function listing(request, network, suffix, fields = {}) {
+  const draft = ok(await request('/my/listings', { platform: network }))
+  assert.match(draft.proof, /^ACC-[A-F0-9]+$/)
+  const url =
+    'https://www.' +
+    (network === 'youtube' ? 'youtube' : 'tiktok') +
+    '.com/@' +
+    suffix
+  return ok(
+    await request(
+      '/my/listings/' + draft._id,
+      {
+        platform: network,
+        url,
+        title: 'Test creator ' + suffix,
+        category: 'Technology',
+        description: 'Proof and description for this test channel.',
+        audience: 4555,
+        views: 12520,
+        videos: 12,
+        price: 10000,
+        revenue: 1500,
+        negotiable: true,
+        monetization: 'monetized',
+        warning: false,
+        copyright: false,
+        strike: false,
+        screenshots: [],
+        attest: true,
+        ...fields,
+      },
+      'PUT',
+    ),
+  )
+}
+test(
+  'seller, buyer and admin flow using a running demo instance',
+  { skip: !integration },
+  async () => {
+    const admin = client(),
+      seller = client(),
+      buyer = client(),
+      viewer = client()
+    const suffix = Date.now().toString(36)
+    const site = ok(await viewer('/site'))
+    assert.equal(site.demo, true, 'Integration tests require DEMO_MODE')
+    const [sellerUser, buyerUser] = await Promise.all([
+      signup(seller, 'seller', suffix),
+      signup(buyer, 'buyer', suffix),
+    ])
+    assert.equal(
+      ok(
+        await admin('/auth/login', {
+          email: adminEmail,
+          password: adminPassword,
+        }),
+      ).role,
+      'admin',
+    )
+    assert.equal((await seller('/admin/overview')).status, 403)
+    const file = new FormData()
+    file.set('file', new Blob([png], { type: 'image/png' }), 'cover.png')
+    const cover = ok(await seller('/media', file))._id
+    assert.equal((await viewer('/media/' + cover)).status, 404)
+    const row = await listing(seller, 'tiktok', 'tiktok' + suffix, { cover })
+    assert.equal(row.status, 'pending')
+    assert.equal((await viewer('/listings/' + row._id)).status, 404)
+    assert.equal((await admin('/listings/' + row._id)).status, 200)
+    assert.equal(
+      (
+        await admin('/admin/listings/' + row._id, {
+          action: 'publish',
+          confirmed: false,
+        })
+      ).status,
+      400,
+    )
+    ok(
+      await admin('/admin/listings/' + row._id, {
+        action: 'publish',
+        confirmed: true,
+      }),
+    )
+    const live = ok(await viewer('/listings/' + row._id))
+    assert.equal(live.proof, undefined)
+    assert.equal(live.status, 'live')
+    assert.deepEqual(ok(await viewer('/media/' + cover)), new Uint8Array(png))
+    const search = ok(
+      await viewer(
+        '/listings?platform=tiktok&q=' + suffix + '&min=10000&max=10000',
+      ),
+    )
+    assert.equal(search.total, 1)
+    assert.equal(search.items[0]._id, row._id)
+    ok(await buyer('/wishlist/' + row._id, { saved: true }, 'PUT'))
+    assert.equal(ok(await buyer('/wishlist'))[0]._id, row._id)
+    const chat = ok(await buyer('/chat/inquiry/' + row._id, { agreed: true }))
+    assert.equal((await viewer('/chat/' + chat._id)).status, 401)
+    ok(
+      await buyer('/chat/' + chat._id + '/messages', {
+        body: 'Can you share more on audience demographics?',
+      }),
+    )
+    assert.equal(ok(await seller('/chat/' + chat._id + '/messages')).length, 1)
+    assert.equal(
+      (
+        await buyer('/chat/' + chat._id + '/messages', {
+          body: 'Email someone@example.net',
+        })
+      ).status,
+      400,
+    )
+    const imported = {
+      platform: 'youtube',
+      url: 'https://www.youtube.com/@import' + suffix,
+      title: 'Imported test channel',
+      category: 'Technology',
+      price: 12000,
+    }
+    const firstImport = ok(await seller('/my/import', { rows: [imported] }))[0]
+    assert.ok(firstImport.id)
+    assert.equal(
+      ok(await seller('/my/import', { rows: [imported] }))[0].id,
+      firstImport.id,
+    )
+    assert.equal((await viewer('/listings/' + firstImport.id)).status, 404)
+    assert.equal(
+      ok(await seller('/listings/' + firstImport.id)).status,
+      'draft',
+    )
+    assert.equal(
+      ok(
+        await buyer(
+          '/account/kyc/details',
+          { country: 'PK', phone: '+923001234567' },
+          'PUT',
+        ),
+      ).country,
+      'PK',
+    )
+    assert.equal(ok(await buyer('/account/delivery')).preferences.email, false)
+    const support = ok(await buyer('/chat/support', {}))
+    ok(
+      await buyer('/chat/' + support._id + '/messages', {
+        body: 'Could I get help with this catalogue?',
+      }),
+    )
+    assert.equal(
+      ok(await admin('/chat/' + support._id + '/messages'))[0].body,
+      'Could I get help with this catalogue?',
+    )
+    const deposit = ok(
+      await buyer('/wallet/topups', { method: 'demo', amount: 25000 }),
+    )
+    for (const response of await Promise.all([
+      buyer('/wallet/topups/' + deposit._id + '/check', {}),
+      buyer('/wallet/topups/' + deposit._id + '/check', {}),
+    ])) {
+      assert.equal(ok(response).status, 'paid')
+    }
+    assert.equal(ok(await buyer('/wallet')).balances.crypto, 25000)
+    const attempts = await Promise.all(
+      Array.from({ length: 2 }, () =>
+        buyer('/deals', {
+          listing: row._id,
+          expectedPrice: 10000,
+          mode: 'fastest',
+        }),
+      ),
+    )
+    assert.equal(attempts.filter((x) => x.status === 201).length, 1)
+    const deal = attempts.find((x) => x.status === 201).data
+    assert.equal(ok(await buyer('/wallet')).balances.crypto, 14500)
+    assert.equal(
+      (
+        await admin('/admin/deals/' + deal._id, {
+          action: 'release',
+          note: 'Checked confirmation',
+        })
+      ).status,
+      409,
+    )
+    ok(await seller('/deals/' + deal._id + '/action', { action: 'sent' }))
+    ok(await buyer('/deals/' + deal._id + '/action', { action: 'confirm' }))
+    ok(
+      await buyer('/deals/' + deal._id + '/action', {
+        action: 'dispute',
+        note: 'Please review transfer evidence.',
+      }),
+    )
+    ok(
+      await admin('/admin/deals/' + deal._id, {
+        action: 'resume',
+        note: 'Reviewed transfer evidence.',
+      }),
+    )
+    ok(
+      await admin('/admin/deals/' + deal._id, {
+        action: 'release',
+        note: 'Checked completed handoff.',
+      }),
+    )
+    assert.equal(ok(await seller('/wallet')).balances.earnings, 10000)
+    assert.equal(ok(await buyer('/invoices'))[0]._id, deal._id)
+    assert.equal(ok(await viewer('/listings/' + row._id)).status, 'sold')
+    const staffPath = '/admin/deals/' + deal._id + '/messages'
+    assert.equal(
+      (await buyer(staffPath, { body: 'Unauthorized sender' })).status,
+      403,
+    )
+    const staff = ok(
+      await admin(staffPath, {
+        body: 'Review complete. Check the deal timeline.',
+      }),
+    )
+    const dealChat = ok(await buyer('/deals/' + deal._id + '/thread', {}))
+    assert.equal(
+      ok(await buyer('/chat/' + dealChat._id + '/messages')).at(-1)._id,
+      staff._id,
+    )
+    assert.equal(staff.staff, true)
+    const review = ok(
+      await buyer('/deals/' + deal._id + '/review', {
+        rating: 5,
+        comment: 'Clear seller communication.',
+      }),
+    )
+    assert.equal(
+      ok(
+        await buyer('/deals/' + deal._id + '/review', {
+          rating: 1,
+          comment: 'A duplicate review.',
+        }),
+      )._id,
+      review._id,
+    )
+    assert.equal(
+      ok(await viewer('/seller/' + sellerUser._id)).reviews[0].rating,
+      5,
+    )
+    assert.ok(
+      ok(await viewer('/top-sellers')).some(
+        (row) => row.seller._id === sellerUser._id,
+      ),
+    )
+    assert.equal((await viewer('/wallet/topups/' + deposit._id)).status, 401)
+    assert.equal(
+      ok(await buyer('/wallet/topups/' + deposit._id)).status,
+      'paid',
+    )
+    const payout = ok(
+      await seller('/wallet/withdrawals', {
+        amount: 4000,
+        network: 'BEP20',
+        destination: '0x' + 'ab'.repeat(20),
+      }),
+    )
+    const outcomes = await Promise.all([
+      admin('/admin/payouts/' + payout._id, {
+        status: 'rejected',
+        reference: 'Test cancellation',
+      }),
+      admin('/admin/payouts/' + payout._id, {
+        status: 'rejected',
+        reference: 'Test cancellation',
+      }),
+    ])
+    assert.equal(outcomes.filter((x) => x.status === 200).length, 1)
+    assert.equal(ok(await seller('/wallet')).balances.earnings, 10000)
+    const youtube = await listing(seller, 'youtube', 'youtube' + suffix, {
+      language: 'Urdu',
+      audienceCountry: 'PK',
+      channelAge: 24,
+    })
+    ok(
+      await admin('/admin/listings/' + youtube._id, {
+        action: 'publish',
+        confirmed: true,
+      }),
+    )
+    assert.equal(
+      ok(
+        await viewer(
+          '/listings?platform=youtube&country=PK&language=urdu&minAge=12',
+        ),
+      ).items[0]._id,
+      youtube._id,
+    )
+    ok(
+      await seller(
+        '/account/selling',
+        { modes: ['safest'], network: 'BEP20', destination: '' },
+        'PUT',
+      ),
+    )
+    assert.equal(
+      (
+        await buyer('/deals', {
+          listing: youtube._id,
+          expectedPrice: 10000,
+          mode: 'fastest',
+        })
+      ).status,
+      409,
+    )
+    const hold = ok(
+      await buyer('/deals', {
+        listing: youtube._id,
+        expectedPrice: 10000,
+        mode: 'safest',
+      }),
+    )
+    assert.equal(
+      ok(await seller('/deals/' + hold._id + '/action', { action: 'sent' }))
+        .holdDays,
+      7,
+    )
+    assert.equal(
+      (await buyer('/deals/' + hold._id + '/action', { action: 'confirm' }))
+        .status,
+      409,
+    )
+    ok(
+      await admin('/admin/deals/' + hold._id, {
+        action: 'refund',
+        note: 'Approved test refund.',
+      }),
+    )
+    assert.equal(ok(await buyer('/wallet')).balances.crypto, 14500)
+    const ticket = ok(
+      await buyer('/account/support', {
+        subject: 'Help with a listing',
+        message: 'Please review the creator listing status.',
+      }),
+    )
+    ok(
+      await admin('/admin/tickets/' + ticket._id, {
+        status: 'resolved',
+        response: 'Your listing was reviewed.',
+      }),
+    )
+    assert.equal(ok(await buyer('/account/support'))[0].status, 'resolved')
+    assert.ok(ok(await buyer('/account/notifications')).length)
+    ok(
+      await admin(
+        '/admin/settings',
+        { ...site, announcement: 'Integration test announcement' },
+        'PUT',
+      ),
+    )
+    assert.equal(
+      ok(await viewer('/site')).announcement,
+      'Integration test announcement',
+    )
+    ok(await admin('/admin/settings', site, 'PUT'))
+    ok(await admin('/admin/users/' + sellerUser._id, { action: 'block' }))
+    assert.equal(ok(await seller('/auth/me')), null)
+    assert.equal(ok(await buyer('/auth/me'))._id, buyerUser._id)
+  },
+)
+
+test(
+  'Google OAuth authenticates via a stubbed provider and rejects a reused state',
+  { skip: !integration || process.env.ACCSWAP_TEST_MOCK_OAUTH !== 'true' },
+  async () => {
+    for (const next of ['/app/profile', '/app/wallet']) {
+      const response = await fetch(base + '/api/auth/google', {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({ agreed: true, next }),
+      })
+      assert.equal(response.status, 200)
+      const cookie = response.headers.get('set-cookie').split(';')[0]
+      const { url } = await response.json()
+      const state = new URL(url).searchParams.get('state')
+      assert.equal(
+        new URL(url).searchParams.get('code_challenge_method'),
+        'S256',
+      )
+      const callback =
+        base +
+        '/api/auth/google/callback?' +
+        new URLSearchParams({ code: 'offline-oauth-code', state })
+      const signed = await fetch(callback, {
+        redirect: 'manual',
+        headers: { Cookie: cookie },
+      })
+      assert.equal(signed.headers.get('location'), next)
+      const session = signed.headers
+        .getSetCookie()
+        .find((value) => value.startsWith('accswap_session='))
+        .split(';')[0]
+      const account = await fetch(base + '/api/auth/me', {
+        headers: { Cookie: session },
+      }).then((result) => result.json())
+      assert.equal(account.email, 'google-session@test.invalid')
+      assert.equal(account.googleLinked, true)
+      const replay = await fetch(callback, {
+        redirect: 'manual',
+        headers: { Cookie: cookie },
+      })
+      assert.equal(replay.headers.get('location'), '/auth?oauth=failed')
+    }
+  },
+)

@@ -1,0 +1,247 @@
+import { ObjectId } from 'mongodb'
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { promisify } from 'node:util'
+import { z } from 'zod'
+
+const derive = promisify(scrypt)
+export const env = process.env
+export const demo = env.DEMO_MODE === 'true' && env.NODE_ENV !== 'production'
+export const origin = (env.APP_ORIGIN || 'http://localhost:5173').replace(
+  /\/$/,
+  '',
+)
+export const money = z.number().int().min(100).max(100000000)
+export const platform = z.enum(['youtube', 'facebook', 'tiktok'])
+export const code = (bytes = 18) => randomBytes(bytes).toString('hex')
+export const digest = (value) =>
+  createHash('sha256').update(value).digest('hex')
+export const date = () => new Date()
+export const days = (n) => n * 86400000
+export const bad = (message, status = 400) =>
+  Object.assign(new Error(message), { status })
+export function id(value) {
+  if (typeof value !== 'string' || !/^[a-f\d]{24}$/i.test(value))
+    throw bad('Invalid record identifier.')
+  return new ObjectId(value)
+}
+export const same = (a, b) => String(a) === String(b)
+export const json = (schema, value) => schema.parse(value)
+export const text = (max = 1000, min = 1) => z.string().trim().min(min).max(max)
+export const email = z
+  .string()
+  .trim()
+  .email()
+  .max(254)
+  .transform((v) => v.toLowerCase())
+export const password = z.string().min(10).max(128)
+export function cents(value, fallback = 0) {
+  if (value === undefined || value === '') return fallback
+  const n = Number(value)
+  if (!Number.isSafeInteger(n) || n < 0 || n > 1000000000)
+    throw bad('Enter a valid number.')
+  return n
+}
+export function channelUrl(value, network) {
+  let url
+  try {
+    url = new URL(value)
+  } catch {
+    throw bad('Enter a valid profile URL.')
+  }
+  const host = url.hostname.replace(/^(www\.|m\.)/, '')
+  const path = url.pathname.replace(/\/+$/, '')
+  const facebookId = url.searchParams.get('id') || ''
+  const facebookPage =
+    (path !== '/profile.php' &&
+      /^\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(path) &&
+      !/^\/(?:groups|events|watch|marketplace)$/i.test(path)) ||
+    /^\/pages\/[a-zA-Z0-9._-]+\/\d+$/.test(path) ||
+    (path === '/profile.php' && /^\d+$/.test(facebookId))
+  const allowed =
+    network === 'youtube'
+      ? host === 'youtube.com' &&
+        /^(\/@[^/]+|\/channel\/UC[A-Za-z0-9_-]{22})$/.test(path)
+      : network === 'tiktok'
+        ? host === 'tiktok.com' && /^\/@[a-zA-Z0-9_.]+$/.test(path)
+        : network === 'facebook' &&
+          host === 'facebook.com' &&
+          facebookPage
+  if (
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.port ||
+    !allowed
+  )
+    throw bad('Use the public channel or profile URL for this platform.')
+  const normalizedPath =
+    network === 'facebook' && path === '/profile.php'
+      ? path + '?id=' + encodeURIComponent(facebookId)
+      : path
+  return 'https://www.' + host + normalizedPath
+}
+export async function hashPassword(value) {
+  const salt = code()
+  const hashed = await derive(value, salt, 64)
+  return salt + ':' + hashed.toString('hex')
+}
+export async function checkPassword(value, stored = '') {
+  const [salt, hash] = stored.split(':')
+  const expected = hash ? Buffer.from(hash, 'hex') : Buffer.alloc(64)
+  const actual = await derive(value, salt || 'accswap-unknown-user', 64)
+  return hash && timingSafeEqual(expected, actual)
+}
+export const publicUser = (u) => ({
+  _id: u._id,
+  name: u.name,
+  username: u.username,
+  bio: u.bio,
+  avatar: u.avatar,
+  kyc: u.kyc,
+  tier:
+    u.tier === 'reseller' && u.resellerUntil > date() ? 'reseller' : 'standard',
+  resellerUntil: u.resellerUntil,
+})
+export const validDealModes = ['fastest', 'safest']
+export function sellerModes(user) {
+  return user.selling?.modes || validDealModes
+}
+export const me = (u) => ({
+  ...publicUser(u),
+  email: u.email,
+  role: u.role,
+  billing: u.billing,
+  preferences: u.preferences,
+  googleLinked: Boolean(u.googleSub),
+  selling: u.selling,
+  country: u.country,
+  phone: u.phone,
+  verified: u.verified,
+  referralCode: u.referralCode,
+})
+export const cookie = {
+  httpOnly: true,
+  secure: env.NODE_ENV === 'production',
+  sameSite: env.NODE_ENV === 'production' ? 'none' : 'lax',
+  path: '/',
+  maxAge: days(14),
+}
+export const settingsSchema = z.object({
+  siteName: text(32),
+  headline: text(90),
+  tagline: text(240),
+  announcement: text(240, 0),
+  supportEmail: email,
+  supportWhatsapp: z
+    .string()
+    .regex(/^\+?[\d ]*$/)
+    .max(25),
+  supportTelegram: z
+    .string()
+    .regex(/^(?:[A-Za-z0-9_]{5,32})?$/)
+    .optional(),
+  primaryColor: z.string().regex(/^#[a-f\d]{6}$/i),
+  accentColor: z.string().regex(/^#[a-f\d]{6}$/i),
+  logo: z
+    .string()
+    .regex(/^[a-f\d]{24}$/i)
+    .nullable(),
+  heroImage: z
+    .string()
+    .regex(/^[a-f\d]{24}$/i)
+    .nullable(),
+  categories: z.array(text(30)).min(1).max(24),
+  fees: z.object({
+    standard: z.number().min(0).max(30),
+    verified: z.number().min(0).max(30),
+    reseller: z.number().min(0).max(30),
+    minimum: money,
+  }),
+  holdDays: z.number().int().min(7).max(30),
+  enabledPlatforms: z.array(platform).min(1).max(3),
+  enableBinance: z.boolean(),
+  enableCard: z.boolean(),
+  pinPrice: money,
+  resellerPrice: money,
+  refundPolicy: text(4000),
+  terms: text(4000),
+  privacy: text(4000),
+  faqs: z.array(z.object({ question: text(140), answer: text(650) })).max(15),
+})
+export const defaults = {
+  siteName: 'Accswap',
+  headline: 'Find a channel worth building on.',
+  tagline:
+    'Explore YouTube, Facebook, and TikTok creator listings. See the numbers, talk to the seller, and follow your deal in one place.',
+  announcement: '',
+  supportEmail: 'support@example.com',
+  supportWhatsapp: '',
+  supportTelegram: '',
+  primaryColor: '#2563eb',
+  accentColor: '#dbeafe',
+  logo: null,
+  heroImage: null,
+  categories: [
+    'Education',
+    'Entertainment',
+    'Food',
+    'Finance',
+    'Gaming',
+    'Lifestyle',
+    'Music',
+    'Outdoors',
+    'Technology',
+  ],
+  fees: { standard: 5, verified: 4, reseller: 3, minimum: 100 },
+  holdDays: 7,
+  enabledPlatforms: ['youtube', 'facebook', 'tiktok'],
+  enableBinance: false,
+  enableCard: false,
+  pinPrice: 500,
+  resellerPrice: 500,
+  refundPolicy:
+    'If a seller cannot complete the transfer or the listing materially differs from what was agreed, open a dispute from your deal room. Support reviews the evidence before issuing a refund. Buyer cancellations are reviewed against the deal status.',
+  terms:
+    'List only channels you have authority to manage and can transfer through an authorized process. Keep passwords, recovery codes and payment details out of chat. Use the deal room to document each step.',
+  privacy:
+    'Accswap uses your profile and transaction information to provide the marketplace. Identity checks take place through the configured verification provider. Contact support to request access to or deletion of your information.',
+  faqs: [
+    {
+      question: 'How do I buy a channel?',
+      answer:
+        'Open a listing, message the seller or start a deal. The deal room shows price, fees and the steps to confirm the handoff.',
+    },
+    {
+      question: 'How do sellers verify a listing?',
+      answer:
+        'Add the unique verification code to the channel description or bio. A reviewer checks ownership and listing details before publication.',
+    },
+    {
+      question: 'When does a seller get paid?',
+      answer:
+        'Release follows buyer confirmation, the applicable review period, and admin approval. Review the deal timeline for the exact release conditions.',
+    },
+  ],
+}
+export function fee(amount, fees, tier) {
+  return Math.max(fees.minimum, Math.round((amount * fees[tier]) / 100))
+}
+export async function required(
+  collection,
+  query,
+  message = 'Record not found.',
+  options,
+) {
+  const row = await collection.findOne(query, options)
+  if (!row) throw bad(message, 404)
+  return row
+}
+export const blockedContact = (value) =>
+  /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?\d[ ().-]*){8,}|(?:wa\.me|t\.me|whatsapp\.com)\//i.test(
+    value,
+  )
+export function requireClean(value) {
+  if (blockedContact(value))
+    throw bad('Keep personal contact details inside your private profile.')
+  return value
+}
