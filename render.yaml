@@ -21,6 +21,8 @@ services:
         value: "false"
       - key: SEED_DEMO
         value: "false"
+      - key: EMAIL_VERIFICATION_REQUIRED
+        value: "false"
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: GOOGLE_CLIENT_SECRET

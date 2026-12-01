@@ -88,6 +88,8 @@ export function authRoutes(db, client) {
   const tokens = db.collection('tokens')
   const frontendRedirect = (path) => new URL(path, origin).toString()
   const mail = env.SMTP_URL ? nodemailer.createTransport(env.SMTP_URL) : null
+  const emailVerificationRequired =
+    env.EMAIL_VERIFICATION_REQUIRED !== 'false'
   const send = (to, subject, body) => {
     if (!mail || !env.MAIL_FROM)
       throw bad('Email delivery is unavailable.', 503)
@@ -316,7 +318,11 @@ export function authRoutes(db, client) {
     }
   })
   router.post('/register', async (req, res) => {
-    if (!demo && (!mail || !env.MAIL_FROM))
+    if (
+      !demo &&
+      emailVerificationRequired &&
+      (!mail || !env.MAIL_FROM)
+    )
       throw bad(
         'Sign-up is unavailable while email verification is being configured.',
         503,
@@ -360,7 +366,7 @@ export function authRoutes(db, client) {
       createdAt: date(),
     }
     await users.insertOne(user)
-    if (demo) return signIn(res, user)
+    if (demo || !emailVerificationRequired) return signIn(res, user)
     await sendLink(user, 'verify')
     res.status(201).json({ pending: true })
   })
@@ -372,7 +378,8 @@ export function authRoutes(db, client) {
     const user = await users.findOne({ email: input.email })
     if (!(await checkPassword(input.password, user?.password)) || user.blocked)
       throw bad('Invalid email or password.', 401)
-    if (!user.verified) throw bad('Verify your email before signing in.', 403)
+    if (emailVerificationRequired && !user.verified)
+      throw bad('Verify your email before signing in.', 403)
     await signIn(res, user)
   })
   router.post('/logout', async (req, res) => {
@@ -393,7 +400,9 @@ export function authRoutes(db, client) {
     })
     if (
       user &&
-      (input.kind === 'reset' ? user.verified : !user.verified) &&
+      (input.kind === 'reset'
+        ? user.verified || !emailVerificationRequired
+        : !user.verified) &&
       !demo
     )
       await sendLink(user, input.kind)
