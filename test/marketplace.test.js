@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { channelUrl, defaults, fee } from '../src/core.js'
+import { apiOrigin, channelUrl, defaults, fee, origin } from '../src/core.js'
 import { splitFee } from '../src/deals.js'
 import { oauthDestination } from '../src/auth.js'
 import { displayAmount } from '../../frontend/src/preferences.js'
@@ -486,6 +486,10 @@ test(
         new URL(url).searchParams.get('code_challenge_method'),
         'S256',
       )
+      assert.equal(
+        new URL(url).searchParams.get('redirect_uri'),
+        apiOrigin + '/api/auth/google/callback',
+      )
       const callback =
         base +
         '/api/auth/google/callback?' +
@@ -494,7 +498,10 @@ test(
         redirect: 'manual',
         headers: { Cookie: cookie },
       })
-      assert.equal(signed.headers.get('location'), next)
+      assert.equal(
+        signed.headers.get('location'),
+        new URL(next, origin).toString(),
+      )
       const session = signed.headers
         .getSetCookie()
         .find((value) => value.startsWith('accswap_session='))
@@ -508,7 +515,10 @@ test(
         redirect: 'manual',
         headers: { Cookie: cookie },
       })
-      assert.equal(replay.headers.get('location'), '/auth?oauth=failed')
+      assert.equal(
+        replay.headers.get('location'),
+        new URL('/auth?oauth=failed', origin).toString(),
+      )
     }
   },
 )

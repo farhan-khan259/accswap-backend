@@ -10,6 +10,11 @@ export const origin = (env.APP_ORIGIN || 'http://localhost:5173').replace(
   /\/$/,
   '',
 )
+export const apiOrigin = (
+  env.API_ORIGIN ||
+  env.RENDER_EXTERNAL_URL ||
+  origin
+).replace(/\/$/, '')
 export const money = z.number().int().min(100).max(100000000)
 export const platform = z.enum(['youtube', 'facebook', 'tiktok'])
 export const code = (bytes = 18) => randomBytes(bytes).toString('hex')

@@ -6,6 +6,7 @@ import { ObjectId } from 'mongodb'
 import { z } from 'zod'
 import {
   bad,
+  apiOrigin,
   checkPassword,
   code,
   cookie,
@@ -85,6 +86,7 @@ export function authRoutes(db, client) {
   const users = db.collection('users')
   const sessions = db.collection('sessions')
   const tokens = db.collection('tokens')
+  const frontendRedirect = (path) => new URL(path, origin).toString()
   const mail = env.SMTP_URL ? nodemailer.createTransport(env.SMTP_URL) : null
   const send = (to, subject, body) => {
     if (!mail || !env.MAIL_FROM)
@@ -190,7 +192,7 @@ export function authRoutes(db, client) {
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth')
     url.search = new URLSearchParams({
       client_id: env.GOOGLE_CLIENT_ID,
-      redirect_uri: origin + '/api/auth/google/callback',
+      redirect_uri: apiOrigin + '/api/auth/google/callback',
       response_type: 'code',
       scope: 'openid email profile',
       state,
@@ -230,7 +232,7 @@ export function authRoutes(db, client) {
           code_verifier: token.verifier,
           client_id: env.GOOGLE_CLIENT_ID,
           client_secret: env.GOOGLE_CLIENT_SECRET,
-          redirect_uri: origin + '/api/auth/google/callback',
+          redirect_uri: apiOrigin + '/api/auth/google/callback',
           grant_type: 'authorization_code',
         }),
       })
@@ -256,7 +258,7 @@ export function authRoutes(db, client) {
         if (!req.user.verified || address !== req.user.email)
           return res.redirect(
             303,
-            '/app/settings/security?oauth=account-mismatch',
+            frontendRedirect('/app/settings/security?oauth=account-mismatch'),
           )
         const result = await users
           .updateOne(
@@ -270,17 +272,20 @@ export function authRoutes(db, client) {
             if (error.code === 11000) return { matchedCount: 0 }
             throw error
           })
-        return res.redirect(
-          303,
-          token.next +
-            '?oauth=' +
-            (result.matchedCount ? 'linked' : 'already-linked'),
+        const destination = new URL(token.next, origin)
+        destination.searchParams.set(
+          'oauth',
+          result.matchedCount ? 'linked' : 'already-linked',
         )
+        return res.redirect(303, destination.toString())
       }
       let user = await users.findOne({ googleSub: info.sub })
       if (!user) {
         if (await users.findOne({ email: address }))
-          return res.redirect(303, '/auth?oauth=existing')
+          return res.redirect(
+            303,
+            frontendRedirect('/auth?oauth=existing'),
+          )
         const referrer = token.referral
           ? await users.findOne({ referralCode: token.referral })
           : null
@@ -305,9 +310,9 @@ export function authRoutes(db, client) {
         await users.insertOne(user)
       }
       if (user.blocked) throw bad('Account access is suspended.')
-      return signIn(res, user, token.next)
+      return signIn(res, user, frontendRedirect(token.next))
     } catch {
-      res.redirect(303, '/auth?oauth=failed')
+      res.redirect(303, frontendRedirect('/auth?oauth=failed'))
     }
   })
   router.post('/register', async (req, res) => {
