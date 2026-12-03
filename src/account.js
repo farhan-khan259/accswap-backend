@@ -26,7 +26,7 @@ const identitySubmission = z.object({
 })
 const prefs = z.object({
   alerts: z.boolean(),
-  platforms: z.array(platform).max(3),
+  platforms: z.array(platform).max(4),
   monetization: z.enum(['all', 'monetized', 'eligible', 'not_monetized']),
   verifiedOnly: z.boolean(),
   minAudience: z.number().int().nonnegative(),

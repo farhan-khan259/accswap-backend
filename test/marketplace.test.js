@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ObjectId } from 'mongodb'
-import { apiOrigin, channelUrl, defaults, fee, origin } from '../src/core.js'
+import {
+  apiOrigin,
+  channelUrl,
+  defaults,
+  fee,
+  origin,
+  platform,
+} from '../src/core.js'
 import { reviewManualDeposit, splitFee } from '../src/deals.js'
 import { oauthDestination } from '../src/auth.js'
 import { isTrc20Address } from '../src/services.js'
@@ -27,6 +34,15 @@ test('platform URLs are normalized and restricted to channel paths', () => {
     ),
     'https://www.facebook.com/profile.php?id=123456',
   )
+  assert.equal(
+    channelUrl(
+      'https://m.instagram.com/sample.creator_1/?igsh=abc',
+      'instagram',
+    ),
+    'https://www.instagram.com/sample.creator_1',
+  )
+  assert.equal(platform.parse('instagram'), 'instagram')
+  assert.ok(defaults.enabledPlatforms.includes('instagram'))
   for (const url of [
     'https://youtube.com.evil.test/@sample',
     'https://youtube.com/watch?v=123',
@@ -40,6 +56,15 @@ test('platform URLs are normalized and restricted to channel paths', () => {
       channelUrl(url, url.includes('facebook') ? 'facebook' : 'youtube'),
     )
   }
+  for (const url of [
+    'https://instagram.com.evil.test/sample',
+    'https://instagram.com/p/123456',
+    'https://instagram.com/reel/123456',
+    'https://instagram.com/sample..creator',
+    'https://instagram.com/sample.',
+    'http://instagram.com/sample',
+  ])
+    assert.throws(() => channelUrl(url, 'instagram'))
 })
 test('fees round in cents, enforce the minimum, and spend credits first', () => {
   assert.equal(fee(1200, defaults.fees, 'standard'), 100)

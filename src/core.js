@@ -16,7 +16,7 @@ export const apiOrigin = (
   origin
 ).replace(/\/$/, '')
 export const money = z.number().int().min(100).max(100000000)
-export const platform = z.enum(['youtube', 'facebook', 'tiktok'])
+export const platform = z.enum(['youtube', 'facebook', 'tiktok', 'instagram'])
 export const code = (bytes = 18) => randomBytes(bytes).toString('hex')
 export const digest = (value) =>
   createHash('sha256').update(value).digest('hex')
@@ -62,15 +62,22 @@ export function channelUrl(value, network) {
       !/^\/(?:groups|events|watch|marketplace)$/i.test(path)) ||
     /^\/pages\/[a-zA-Z0-9._-]+\/\d+$/.test(path) ||
     (path === '/profile.php' && /^\d+$/.test(facebookId))
+  const instagramProfile =
+    /^\/(?!\.)(?!.*\.\.)[a-zA-Z0-9._]{1,30}(?<!\.)$/.test(path) &&
+    !/^\/(?:accounts|about|direct|explore|legal|p|press|reel|reels|stories|web)$/i.test(
+      path,
+    )
   const allowed =
     network === 'youtube'
       ? host === 'youtube.com' &&
         /^(\/@[^/]+|\/channel\/UC[A-Za-z0-9_-]{22})$/.test(path)
       : network === 'tiktok'
         ? host === 'tiktok.com' && /^\/@[a-zA-Z0-9_.]+$/.test(path)
-        : network === 'facebook' &&
-          host === 'facebook.com' &&
-          facebookPage
+        : network === 'instagram'
+          ? host === 'instagram.com' && instagramProfile
+          : network === 'facebook' &&
+            host === 'facebook.com' &&
+            facebookPage
   if (
     url.protocol !== 'https:' ||
     url.username ||
@@ -168,7 +175,7 @@ export const settingsSchema = z.object({
     minimum: money,
   }),
   holdDays: z.number().int().min(7).max(30),
-  enabledPlatforms: z.array(platform).min(1).max(3),
+  enabledPlatforms: z.array(platform).min(1).max(4),
   enableBinance: z.boolean(),
   enableCard: z.boolean(),
   pinPrice: money,
@@ -180,9 +187,9 @@ export const settingsSchema = z.object({
 })
 export const defaults = {
   siteName: 'Accswap',
-  headline: 'Find a channel worth building on.',
+  headline: 'Find a creator account worth building on.',
   tagline:
-    'Explore YouTube, Facebook, and TikTok creator listings. See the numbers, talk to the seller, and follow your deal in one place.',
+    'Explore YouTube, Facebook, Instagram, and TikTok creator listings. See the numbers, talk to the seller, and follow your deal in one place.',
   announcement: '',
   supportEmail: 'support@example.com',
   supportWhatsapp: '',
@@ -204,7 +211,7 @@ export const defaults = {
   ],
   fees: { standard: 5, verified: 4, reseller: 3, minimum: 100 },
   holdDays: 7,
-  enabledPlatforms: ['youtube', 'facebook', 'tiktok'],
+  enabledPlatforms: ['youtube', 'facebook', 'tiktok', 'instagram'],
   enableBinance: false,
   enableCard: false,
   pinPrice: 500,
@@ -212,14 +219,14 @@ export const defaults = {
   refundPolicy:
     'If a seller cannot complete the transfer or the listing materially differs from what was agreed, open a dispute from your deal room. Support reviews the evidence before issuing a refund. Buyer cancellations are reviewed against the deal status.',
   terms:
-    'List only channels you have authority to manage and can transfer through an authorized process. Keep passwords, recovery codes and payment details out of chat. Use the deal room to document each step.',
+    'List only creator accounts or pages you have authority to manage and can transfer through an authorized process. Keep passwords, recovery codes and payment details out of chat. Use the deal room to document each step.',
   privacy:
     'Accswap uses your profile and transaction information to provide the marketplace. Manual identity checks collect the details and document images you submit, plus a silent 12-second camera video. An Accswap admin reviews submissions manually; no automated face recognition is used. Unsubmitted uploads expire after 24 hours. After a decision, document images and entered identity details are deleted, while the video is kept as admin-only proof until the account and verification records are deleted. USDT deposit screenshots are stored privately with the payment review record and can be accessed only by the submitting account and full admins. Account deletion requests are handled by support and do not automatically erase account data or media. Contact support to request access to or deletion of your information.',
   faqs: [
     {
-      question: 'How do I buy a channel?',
+      question: 'How do I buy a creator account?',
       answer:
-        'Open a listing, message the seller or start a deal. The deal room shows price, fees and the steps to confirm the handoff.',
+        'Open a creator account listing, message the seller or start a deal. The deal room shows price, fees and the steps to confirm the handoff.',
     },
     {
       question: 'How do sellers verify a listing?',

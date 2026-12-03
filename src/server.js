@@ -118,9 +118,13 @@ const storedSiteSettings = await db.collection('settings').findOne({ _id: 'site'
 if (storedSiteSettings) {
   const savedPlatforms =
     storedSiteSettings.enabledPlatforms || defaults.enabledPlatforms
-  const enabledPlatforms = normalizeEnabledPlatforms(savedPlatforms)
+  const normalizedPlatforms = normalizeEnabledPlatforms(savedPlatforms)
+  const enabledPlatforms =
+    storedSiteSettings.platformConfigVersion === 2
+      ? normalizedPlatforms
+      : [...new Set([...normalizedPlatforms, 'instagram'])]
   if (
-    storedSiteSettings.platformConfigVersion !== 1 ||
+    storedSiteSettings.platformConfigVersion !== 2 ||
     enabledPlatforms.length !== savedPlatforms.length ||
     enabledPlatforms.some((value, index) => value !== savedPlatforms[index])
   )
@@ -129,7 +133,7 @@ if (storedSiteSettings) {
       {
         $set: {
           enabledPlatforms,
-          platformConfigVersion: 1,
+          platformConfigVersion: 2,
         },
       },
     )

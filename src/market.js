@@ -629,7 +629,7 @@ export function marketRoutes(db, settings) {
         if (error.code === 11000) {
           results.push({
             title: input.title,
-            error: 'This channel was already imported.',
+            error: 'This profile was already imported.',
           })
           continue
         }
@@ -696,7 +696,7 @@ export function marketRoutes(db, settings) {
         status: { $in: ['pending', 'live', 'reserved'] },
       })
     )
-      throw bad('This channel already has an active listing.', 409)
+      throw bad('This profile already has an active listing.', 409)
     requireClean(input.description)
     requireClean(input.title)
     const uploads = [
