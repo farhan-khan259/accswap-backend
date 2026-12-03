@@ -175,6 +175,38 @@ if (storedSiteSettings?.feePricingVersion !== 1) {
     { $set: { fees, feePricingVersion: 1 } },
   )
 }
+if (storedSiteSettings && storedSiteSettings.faqContentVersion !== 1) {
+  const previousFaqs = [
+    {
+      question: 'How do I buy a creator account?',
+      answer:
+        'Open a creator account listing, message the seller or start a deal. The deal room shows price, fees and the steps to confirm the handoff.',
+    },
+    {
+      question: 'How do sellers verify a listing?',
+      answer:
+        'Add the unique verification code to the channel description or bio. A reviewer checks ownership and listing details before publication.',
+    },
+    {
+      question: 'When does a seller get paid?',
+      answer:
+        'Release follows buyer confirmation, the applicable review period, and admin approval. Review the deal timeline for the exact release conditions.',
+    },
+  ]
+  const savedFaqs = storedSiteSettings.faqs || []
+  const isDefaultFaqs =
+    savedFaqs.length === previousFaqs.length &&
+    savedFaqs.every(
+      (faq, index) =>
+        faq.question === previousFaqs[index].question &&
+        faq.answer === previousFaqs[index].answer,
+    )
+  const faqSettings = { faqContentVersion: 1 }
+  if (!savedFaqs.length || isDefaultFaqs) faqSettings.faqs = defaults.faqs
+  await db
+    .collection('settings')
+    .updateOne({ _id: 'site' }, { $set: faqSettings })
+}
 startDelivery(db)
 const settings = async () => {
   const row = await db.collection('settings').findOne({ _id: 'site' })
@@ -184,6 +216,7 @@ const settings = async () => {
   delete fields.platformConfigVersion
   delete fields.premiumPricingVersion
   delete fields.feePricingVersion
+  delete fields.faqContentVersion
   return {
     ...defaults,
     ...fields,

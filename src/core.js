@@ -252,19 +252,44 @@ export const defaults = {
     'Accswap uses your profile and transaction information to provide the marketplace. Manual identity checks collect the details and document images you submit, plus a silent 12-second camera video. An Accswap admin reviews submissions manually; no automated face recognition is used. Unsubmitted uploads expire after 24 hours. After a decision, document images and entered identity details are deleted, while the video is kept as admin-only proof until the account and verification records are deleted. USDT deposit screenshots are stored privately with the payment review record and can be accessed only by the submitting account and full admins. Account deletion requests are handled by support and do not automatically erase account data or media. Contact support to request access to or deletion of your information.',
   faqs: [
     {
-      question: 'How do I buy a creator account?',
+      question: 'Is it safe to buy or sell social media accounts on AccSwap?',
       answer:
-        'Open a creator account listing, message the seller or start a deal. The deal room shows price, fees and the steps to confirm the handoff.',
+        'AccSwap provides a deal room, wallet tracking, and review steps. In Fastest deals, the buyer funds the listing price and fee through the wallet; payout follows buyer confirmation and admin approval. In Safest deals, only the fee is funded in AccSwap and the listing-price payment is arranged separately. No marketplace can guarantee against platform-level account recovery.',
     },
     {
-      question: 'How do sellers verify a listing?',
+      question: 'Which platforms can I buy and sell on AccSwap?',
       answer:
-        'Add the unique verification code to the channel description or bio. A reviewer checks ownership and listing details before publication.',
+        'AccSwap supports listings for YouTube channels, Instagram accounts, Facebook Pages, and TikTok accounts. Admins review ownership evidence and listing details before publication; review methods vary by platform. Facebook Groups and creator growth services are not currently supported.',
     },
     {
-      question: 'When does a seller get paid?',
+      question: 'How does the account transfer and inspection process work?',
       answer:
-        'Release follows buyer confirmation, the applicable review period, and admin approval. Review the deal timeline for the exact release conditions.',
+        'Use platform-authorized transfer steps and document them in the deal room. YouTube deals use the configured review period (7 days by default). AccSwap does not impose a fixed 24–72-hour inspection window for Instagram, TikTok, or Facebook deals; agree the handoff steps with the seller and check the deal timeline.',
+    },
+    {
+      question: 'What are the escrow fees and Premium discounts on AccSwap?',
+      answer:
+        'Browsing and listing are free. Deal fees are funded when a deal starts: 6% Standard, 5% for identity-verified users, or 3% for active Premium, with a $1 minimum. Premium includes a gold badge and costs $6/month with a 2-month minimum. Prepaid 12- and 24-month plans save 3% and 6%; Premium purchases require identity verification outside demo mode.',
+    },
+    {
+      question: 'What payment methods does AccSwap accept?',
+      answer:
+        'Available methods depend on site configuration. Wallets can use service credits and, when enabled, manually reviewed USDT deposits on TRC20. Hosted card checkout is available only when a payment provider is configured. Check your wallet for the methods currently enabled; USDC and Apple Pay are not currently advertised as supported methods.',
+    },
+    {
+      question: 'How do I verify an account before buying?',
+      answer:
+        'Compare listing details with the platform’s own dashboard during seller-authorized access, and raise discrepancies in the deal room before confirming. Metrics are supplied with the listing; AccSwap does not provide direct access to private platform analytics. Keep passwords and recovery codes out of chat and use authorized platform transfer steps.',
+    },
+    {
+      question: 'Can a seller reclaim an account after the sale?',
+      answer:
+        'AccSwap cannot guarantee that a platform or former owner will never attempt to recover an account. Follow the platform’s authorized handoff process, keep deal evidence, and report any recovery attempt through the deal room. Admins can review reports and take moderation action under site rules.',
+    },
+    {
+      question: 'What happens if a deal is cancelled or disputed?',
+      answer:
+        'Open a dispute in the deal room so admins can review the evidence. Approved refunds return wallet-funded amounts to the original wallet balances. In Safest deals, the listing-price payment is arranged separately and is not refunded through AccSwap.',
     },
   ],
 }

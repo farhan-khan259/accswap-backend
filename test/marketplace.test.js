@@ -12,6 +12,7 @@ import {
   platform,
   premiumPrice,
   publicUser,
+  settingsSchema,
 } from '../src/core.js'
 import {
   dealStartInput,
@@ -90,6 +91,16 @@ test('fees round in cents, enforce the minimum, and spend credits first', () => 
     credits: 45,
     crypto: 55,
   })
+})
+
+test('default FAQs fit the public settings schema', () => {
+  const config = settingsSchema.parse(defaults)
+  assert.equal(config.faqs.length, 8)
+  assert.ok(
+    config.faqs.every(
+      ({ question, answer }) => question.length <= 140 && answer.length <= 650,
+    ),
+  )
 })
 
 test('Premium pricing and membership terms are validated and calendar-based', () => {
