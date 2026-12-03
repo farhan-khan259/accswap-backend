@@ -6,6 +6,7 @@ import {
   date,
   days,
   demo,
+  email,
   id,
   json,
   money,
@@ -74,6 +75,13 @@ export function paymentAvailability(config) {
 const scope = (user) => ({ $or: [{ buyer: user }, { seller: user }] })
 const rowId = (req) => id(req.params.id)
 const mode = z.enum(['fastest', 'safest'])
+export const dealStartInput = z.object({
+  listing: z.string(),
+  mode,
+  expectedPrice: money,
+  accessEmail: email,
+  termsAccepted: z.literal(true),
+})
 const reviewReason = text(900, 5)
 
 export async function resolveDeal(
@@ -355,10 +363,7 @@ export function dealsRoutes(db, client, settings, getThread) {
     res.json(await required(deals, { _id: rowId(req), ...scope(req.user._id) }))
   })
   router.post('/deals', async (req, res) => {
-    const input = json(
-      z.object({ listing: z.string(), mode, expectedPrice: money }),
-      req.body,
-    )
+    const input = json(dealStartInput, req.body)
     const config = await settings()
     const available = paymentAvailability(config)
     if (!demo && !available.binance && !available.card)
@@ -419,6 +424,8 @@ export function dealsRoutes(db, client, settings, getThread) {
         price: listing.price,
         fee: charge,
         mode: input.mode,
+        accessEmail: input.accessEmail,
+        termsAcceptedAt: createdAt,
         funded,
         holdDays: config.holdDays,
         status: 'funded',

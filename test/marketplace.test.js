@@ -9,7 +9,11 @@ import {
   origin,
   platform,
 } from '../src/core.js'
-import { reviewManualDeposit, splitFee } from '../src/deals.js'
+import {
+  dealStartInput,
+  reviewManualDeposit,
+  splitFee,
+} from '../src/deals.js'
 import { oauthDestination } from '../src/auth.js'
 import { isTrc20Address } from '../src/services.js'
 import { displayAmount } from '../../frontend/src/preferences.js'
@@ -74,6 +78,23 @@ test('fees round in cents, enforce the minimum, and spend credits first', () => 
     credits: 45,
     crypto: 55,
   })
+})
+
+test('deal start requires terms acceptance and normalizes access email', () => {
+  const input = {
+    listing: new ObjectId().toHexString(),
+    mode: 'fastest',
+    expectedPrice: 10000,
+    accessEmail: ' BUYER@GMAIL.COM ',
+    termsAccepted: true,
+  }
+  assert.equal(dealStartInput.parse(input).accessEmail, 'buyer@gmail.com')
+  assert.throws(() =>
+    dealStartInput.parse({ ...input, termsAccepted: false }),
+  )
+  assert.throws(() =>
+    dealStartInput.parse({ ...input, accessEmail: 'not-an-email' }),
+  )
 })
 
 test('prices display in USD and OAuth redirects stay local', () => {
@@ -582,11 +603,15 @@ test(
           listing: row._id,
           expectedPrice: 10000,
           mode: 'fastest',
+          accessEmail: 'buyer@example.com',
+          termsAccepted: true,
         }),
       ),
     )
     assert.equal(attempts.filter((x) => x.status === 201).length, 1)
     const deal = attempts.find((x) => x.status === 201).data
+    assert.equal(deal.accessEmail, 'buyer@example.com')
+    assert.ok(deal.termsAcceptedAt)
     assert.equal(ok(await buyer('/wallet')).balances.crypto, 14500)
     assert.equal(
       (
@@ -723,6 +748,8 @@ test(
           listing: youtube._id,
           expectedPrice: 10000,
           mode: 'fastest',
+          accessEmail: 'buyer@example.com',
+          termsAccepted: true,
         })
       ).status,
       409,
@@ -732,6 +759,8 @@ test(
         listing: youtube._id,
         expectedPrice: 10000,
         mode: 'safest',
+        accessEmail: 'buyer@example.com',
+        termsAccepted: true,
       }),
     )
     assert.equal(
