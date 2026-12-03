@@ -22,6 +22,8 @@ import {
   cardReady,
   checkCheckout,
   createCheckout,
+  manualCryptoReady,
+  trc20Address,
 } from './services.js'
 import { notify } from './market.js'
 
@@ -63,7 +65,8 @@ export function splitFee(wallet, amount) {
 }
 export function paymentAvailability(config) {
   return {
-    binance: config.enableBinance && binanceReady(),
+    binance: false,
+    usdt_trc20: config.enableBinance && manualCryptoReady(),
     card: config.enableCard && cardReady(),
     demo,
   }
@@ -237,6 +240,8 @@ export async function finishPayout(
 export async function reconcilePayment(db, client, payment) {
   if (payment.status === 'paid') return { status: 'paid' }
   if (payment.status !== 'pending') throw bad('Payment was not started.', 409)
+  if (payment.method === 'usdt_trc20')
+    throw bad('This deposit is awaiting manual admin review.', 409)
   if (
     (payment.method === 'demo' && !demo) ||
     (payment.method === 'binance' && !binanceReady()) ||
@@ -267,6 +272,67 @@ export async function reconcilePayment(db, client, payment) {
     )
   })
   return { status: 'paid' }
+}
+export async function reviewManualDeposit(
+  db,
+  client,
+  paymentId,
+  action,
+  note,
+  actor,
+) {
+  const status = action === 'approve' ? 'paid' : 'rejected'
+  await transact(client, async (session) => {
+    const payments = db.collection('payments')
+    const filter = {
+      _id: paymentId,
+      method: 'usdt_trc20',
+      status: 'pending',
+    }
+    const payment = await payments.findOne(filter, { session })
+    if (!payment) throw bad('This deposit is no longer awaiting review.', 409)
+    const changed = await payments.updateOne(
+      filter,
+      {
+        $set: {
+          status,
+          reviewNote: action === 'reject' ? note : '',
+          reviewedAt: date(),
+          reviewedBy: actor,
+          ...(status === 'paid' ? { paidAt: date() } : {}),
+        },
+      },
+      { session },
+    )
+    if (!changed.modifiedCount)
+      throw bad('This deposit is no longer awaiting review.', 409)
+    if (status === 'paid')
+      await ledger(
+        db,
+        payment.user,
+        { crypto: payment.amount },
+        'deposit',
+        paymentId,
+        session,
+      )
+    await notify(
+      db,
+      payment.user,
+      status === 'paid' ? 'Deposit approved' : 'Deposit rejected',
+      status === 'paid'
+        ? 'Your USDT TRC20 deposit has been approved and added to your wallet.'
+        : 'Your USDT TRC20 deposit was rejected: ' + note,
+      '/app/wallet',
+      session,
+    )
+    await db
+      .collection('audit')
+      .insertOne(
+        { actor, action: 'payment.' + status, target: paymentId, createdAt: date() },
+        { session },
+      )
+  })
+  return { status }
 }
 export function dealsRoutes(db, client, settings, getThread) {
   const router = Router()
@@ -594,26 +660,69 @@ export function dealsRoutes(db, client, settings, getThread) {
         spending: totals?.spending || 0,
       },
       methods: paymentAvailability(config),
+      depositAddress:
+        config.enableBinance && manualCryptoReady() ? trc20Address() : '',
     })
   })
   router.post('/wallet/topups', async (req, res) => {
     const input = json(
       z.object({
-        method: z.enum(['binance', 'card', 'demo']),
+        method: z.enum(['usdt_trc20', 'card', 'demo']),
         amount: money.min(200),
+        proof: z.string().regex(/^[a-f\d]{24}$/i).optional(),
       }),
       req.body,
     )
     const available = paymentAvailability(await settings())
     if (!available[input.method])
       throw bad('This payment method is currently unavailable.', 503)
+    if (input.method === 'usdt_trc20' && !input.proof)
+      throw bad('Upload a screenshot of your USDT TRC20 payment.')
+    if (input.method !== 'usdt_trc20' && input.proof)
+      throw bad('Payment proof is only required for USDT TRC20 deposits.')
     const payment = {
       _id: new ObjectId(),
       user: req.user._id,
-      ...input,
-      status: 'draft',
+      method: input.method,
+      amount: input.amount,
       createdAt: date(),
     }
+    if (input.method === 'usdt_trc20') {
+      payment.proof = id(input.proof)
+      payment.network = 'TRC20'
+      payment.status = 'pending'
+      await transact(client, async (session) => {
+        const media = db.collection('media')
+        const receipt = await media.findOne(
+          {
+            _id: payment.proof,
+            owner: req.user._id,
+            purpose: 'deposit-upload',
+            expiresAt: { $gt: date() },
+          },
+          { session },
+        )
+        if (!receipt) throw bad('Payment screenshot is expired or unavailable.', 409)
+        const claimed = await media.updateOne(
+          {
+            _id: payment.proof,
+            owner: req.user._id,
+            purpose: 'deposit-upload',
+          },
+          {
+            $set: { purpose: 'deposit-proof', payment: payment._id },
+            $unset: { expiresAt: '' },
+          },
+          { session },
+        )
+        if (!claimed.modifiedCount)
+          throw bad('Payment screenshot has already been submitted.', 409)
+        await payments.insertOne(payment, { session })
+      })
+      res.status(201).json(payment)
+      return
+    }
+    payment.status = 'draft'
     await payments.insertOne(payment)
     const checkout =
       input.method === 'demo' ? {} : await createCheckout(payment)

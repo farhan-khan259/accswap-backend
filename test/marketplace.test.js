@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { ObjectId } from 'mongodb'
 import { apiOrigin, channelUrl, defaults, fee, origin } from '../src/core.js'
-import { splitFee } from '../src/deals.js'
+import { reviewManualDeposit, splitFee } from '../src/deals.js'
 import { oauthDestination } from '../src/auth.js'
+import { isTrc20Address } from '../src/services.js'
 import { displayAmount } from '../../frontend/src/preferences.js'
 
 test('platform URLs are normalized and restricted to channel paths', () => {
@@ -60,6 +62,131 @@ test('prices display in USD and OAuth redirects stay local', () => {
     'https://outside.test',
   ])
     assert.equal(oauthDestination(value), '/app')
+})
+test('manual deposits accept only TRON TRC20 addresses', () => {
+  assert.equal(
+    isTrc20Address('T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb'),
+    true,
+  )
+  for (const address of ['', '0x1234', 'Tshort', 'T' + '0'.repeat(33)])
+    assert.equal(isTrc20Address(address), false)
+})
+test('manual deposit approval credits once and rejection records its reason', async () => {
+  const makeDatabase = (payment) => {
+    const state = {
+      payment: { ...payment },
+      balances: new Map(),
+      ledger: [],
+      notifications: [],
+      audit: [],
+    }
+    return {
+      state,
+      db: {
+        collection(name) {
+          if (name === 'payments')
+            return {
+              findOne: async (filter) =>
+                String(state.payment._id) === String(filter._id) &&
+                state.payment.method === filter.method &&
+                state.payment.status === filter.status
+                  ? { ...state.payment }
+                  : null,
+              updateOne: async (filter, update) => {
+                if (
+                  String(state.payment._id) !== String(filter._id) ||
+                  state.payment.method !== filter.method ||
+                  state.payment.status !== filter.status
+                )
+                  return { modifiedCount: 0 }
+                Object.assign(state.payment, update.$set)
+                return { modifiedCount: 1 }
+              },
+            }
+          if (name === 'balances')
+            return {
+              updateOne: async (filter, update, options = {}) => {
+                const key = String(filter._id)
+                if (!state.balances.has(key) && options.upsert)
+                  state.balances.set(key, {
+                    ...update.$setOnInsert,
+                    _id: filter._id,
+                  })
+                const balance = state.balances.get(key)
+                if (!balance) return { matchedCount: 0 }
+                for (const [field, amount] of Object.entries(update.$inc || {}))
+                  balance[field] += amount
+                return { matchedCount: 1 }
+              },
+            }
+          return {
+            insertOne: async (row) => {
+              state[name].push(row)
+              return { insertedId: row._id }
+            },
+          }
+        },
+      },
+    }
+  }
+  const client = {
+    withSession: (callback) =>
+      callback({ withTransaction: (operation) => operation() }),
+  }
+  const actor = new ObjectId()
+  const approvedPayment = {
+    _id: new ObjectId(),
+    user: new ObjectId(),
+    method: 'usdt_trc20',
+    status: 'pending',
+    amount: 1250,
+  }
+  const approved = makeDatabase(approvedPayment)
+  await reviewManualDeposit(
+    approved.db,
+    client,
+    approvedPayment._id,
+    'approve',
+    '',
+    actor,
+  )
+  assert.equal(approved.state.payment.status, 'paid')
+  assert.equal(
+    approved.state.balances.get(String(approvedPayment.user)).crypto,
+    1250,
+  )
+  assert.equal(approved.state.ledger.length, 1)
+  await assert.rejects(
+    reviewManualDeposit(
+      approved.db,
+      client,
+      approvedPayment._id,
+      'approve',
+      '',
+      actor,
+    ),
+    { status: 409 },
+  )
+  assert.equal(approved.state.ledger.length, 1)
+
+  const rejectedPayment = {
+    ...approvedPayment,
+    _id: new ObjectId(),
+    user: new ObjectId(),
+  }
+  const rejected = makeDatabase(rejectedPayment)
+  await reviewManualDeposit(
+    rejected.db,
+    client,
+    rejectedPayment._id,
+    'reject',
+    'Screenshot is unclear.',
+    actor,
+  )
+  assert.equal(rejected.state.payment.status, 'rejected')
+  assert.equal(rejected.state.payment.reviewNote, 'Screenshot is unclear.')
+  assert.equal(rejected.state.ledger.length, 0)
+  assert.equal(rejected.state.balances.size, 0)
 })
 const base = process.env.ACCSWAP_TEST_URL
 const adminEmail = process.env.ACCSWAP_TEST_ADMIN
@@ -153,10 +280,19 @@ test(
     const suffix = Date.now().toString(36)
     const site = ok(await viewer('/site'))
     assert.equal(site.demo, true, 'Integration tests require DEMO_MODE')
+    assert.equal(site.methods.usdt_trc20, false)
+    assert.equal(site.methods.binance, false)
     const [sellerUser, buyerUser] = await Promise.all([
       signup(seller, 'seller', suffix),
       signup(buyer, 'buyer', suffix),
     ])
+    const receiptFile = new FormData()
+    receiptFile.set('file', new Blob([png], { type: 'image/png' }), 'receipt.png')
+    receiptFile.set('purpose', 'deposit')
+    const depositReceipt = ok(await buyer('/media', receiptFile))._id
+    assert.deepEqual(ok(await buyer('/media/' + depositReceipt)), new Uint8Array(png))
+    assert.equal((await viewer('/media/' + depositReceipt)).status, 404)
+    assert.equal((await seller('/media/' + depositReceipt)).status, 404)
     assert.equal(
       ok(
         await admin('/auth/login', {
@@ -167,6 +303,10 @@ test(
       'admin',
     )
     assert.equal((await seller('/admin/overview')).status, 403)
+    assert.deepEqual(
+      ok(await admin('/media/' + depositReceipt)),
+      new Uint8Array(png),
+    )
     const file = new FormData()
     file.set('file', new Blob([png], { type: 'image/png' }), 'cover.png')
     const cover = ok(await seller('/media', file))._id

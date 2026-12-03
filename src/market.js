@@ -453,6 +453,14 @@ export function marketRoutes(db, settings) {
         .set('Cache-Control', 'private, no-store')
         .send(file.bytes.buffer)
     }
+    if (file.purpose?.startsWith('deposit')) {
+      if (!owner && req.user?.role !== 'admin')
+        throw bad('Image not found.', 404)
+      return res
+        .type(file.mime)
+        .set('Cache-Control', 'private, no-store')
+        .send(file.bytes.buffer)
+    }
     const reviewer = ['admin', 'moderator'].includes(req.user?.role)
     const publicListing =
       !owner &&
@@ -506,7 +514,7 @@ export function marketRoutes(db, settings) {
   })
   router.post('/media', signedIn, upload.single('file'), async (req, res) => {
     const purpose = req.body?.purpose || 'general'
-    if (!['general', 'identity'].includes(purpose))
+    if (!['general', 'identity', 'deposit'].includes(purpose))
       throw bad('Invalid upload purpose.')
     const buffer = req.file?.buffer
     const mime =
@@ -537,6 +545,11 @@ export function marketRoutes(db, settings) {
             purpose: 'identity-upload',
             expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
           }
+        : purpose === 'deposit'
+          ? {
+              purpose: 'deposit-upload',
+              expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+            }
         : {}),
       createdAt: date(),
     })

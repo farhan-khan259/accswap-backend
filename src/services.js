@@ -12,6 +12,13 @@ export const binanceReady = () =>
       env.BINANCE_PAY_SECRET &&
       origin.startsWith('https://'),
   )
+export const isTrc20Address = (value) =>
+  typeof value === 'string' && /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(value.trim())
+export const trc20Address = () =>
+  isTrc20Address(env.BINANCE_TRC20_ADDRESS)
+    ? env.BINANCE_TRC20_ADDRESS.trim()
+    : ''
+export const manualCryptoReady = () => Boolean(!demo && trc20Address())
 export const cardReady = () =>
   Boolean(
     !demo &&

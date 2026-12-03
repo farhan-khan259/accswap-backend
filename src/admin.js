@@ -19,6 +19,7 @@ import { listingNotice, notify } from './market.js'
 import {
   finishPayout,
   reconcilePayment,
+  reviewManualDeposit,
   resolveDeal,
   transact,
 } from './deals.js'
@@ -66,7 +67,17 @@ const tables = {
     createdAt: 1,
     timeline: 1,
   },
-  payments: { user: 1, method: 1, amount: 1, status: 1, createdAt: 1 },
+  payments: {
+    user: 1,
+    method: 1,
+    amount: 1,
+    status: 1,
+    createdAt: 1,
+    network: 1,
+    proof: 1,
+    reviewNote: 1,
+    reviewedAt: 1,
+  },
   payouts: {
     user: 1,
     network: 1,
@@ -190,7 +201,7 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
     }
     const page = Math.min(100000, Math.max(1, cents(req.query.page, 1)))
     const collection = db.collection(table)
-    const [items, total] = await Promise.all([
+    const [rows, total] = await Promise.all([
       collection
         .find(filter, { projection: tables[table] })
         .sort({ createdAt: -1, _id: 1 })
@@ -199,6 +210,20 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
         .toArray(),
       collection.countDocuments(filter),
     ])
+    let items = rows
+    if (table === 'payments' && rows.length) {
+      const accounts = await users
+        .find(
+          { _id: { $in: rows.map((row) => row.user) } },
+          { projection: { name: 1, username: 1, email: 1 } },
+        )
+        .toArray()
+      const byId = new Map(accounts.map((account) => [String(account._id), account]))
+      items = rows.map((row) => ({
+        ...row,
+        account: byId.get(String(row.user)) || null,
+      }))
+    }
     res.json({ items, total, page, pageSize: 25 })
   })
   router.get('/users/:id/identity', ownerOnly, async (req, res) => {
@@ -559,9 +584,32 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
     res.status(201).json(await sendDealMessage(deal, req.user._id, body))
   })
   router.post('/payments/:id', ownerOnly, async (req, res) => {
-    const payment = await required(db.collection('payments'), {
-      _id: id(req.params.id),
-    })
+    const payments = db.collection('payments')
+    const paymentId = id(req.params.id)
+    const payment = await required(payments, { _id: paymentId })
+    if (payment.method === 'usdt_trc20') {
+      const input = json(
+        z.object({
+          action: z.enum(['approve', 'reject']),
+          note: z.string().trim().max(650).optional().default(''),
+        }),
+        req.body,
+      )
+      if (input.action === 'reject' && input.note.length < 5)
+        throw bad('Add a reason before rejecting this deposit.')
+      requireClean(input.note)
+      res.json(
+        await reviewManualDeposit(
+          db,
+          client,
+          paymentId,
+          input.action,
+          input.note,
+          req.user._id,
+        ),
+      )
+      return
+    }
     const result = await reconcilePayment(db, client, payment)
     await audit(req.user._id, 'payment.checked', payment._id)
     res.json(result)
