@@ -219,7 +219,7 @@ export const defaults = {
   tagline:
     'Explore YouTube, Facebook, Instagram, and TikTok creator listings. See the numbers, talk to the seller, and follow your deal in one place.',
   announcement: '',
-  supportEmail: 'support@example.com',
+  supportEmail: 'support@accswap.com',
   supportWhatsapp: '',
   supportTelegram: '',
   primaryColor: '#2563eb',

@@ -149,6 +149,8 @@ if (storedSiteSettings) {
     'Accswap uses your profile and transaction information to provide the marketplace. Identity checks take place through the configured verification provider. Contact support to request access to or deletion of your information.'
   )
     updatedSettings.privacy = defaults.privacy
+  if (storedSiteSettings.supportEmail === 'support@example.com')
+    updatedSettings.supportEmail = defaults.supportEmail
   if (Object.keys(updatedSettings).length)
     await db.collection('settings').updateOne(
       { _id: 'site' },
