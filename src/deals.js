@@ -422,7 +422,7 @@ export function dealsRoutes(db, client, settings, getThread) {
           409,
         )
       const tier = hasPremium(req.user)
-        ? 'reseller'
+        ? 'premium'
         : req.user.kyc === 'verified'
           ? 'verified'
           : 'standard'

@@ -77,8 +77,15 @@ test('platform URLs are normalized and restricted to channel paths', () => {
 })
 test('fees round in cents, enforce the minimum, and spend credits first', () => {
   assert.equal(fee(1200, defaults.fees, 'standard'), 100)
-  assert.equal(fee(50099, defaults.fees, 'verified'), 2004)
-  assert.equal(fee(10000, defaults.fees, 'reseller'), 300)
+  assert.equal(fee(10000, defaults.fees, 'standard'), 600)
+  assert.equal(fee(10000, defaults.fees, 'verified'), 500)
+  assert.equal(fee(10000, defaults.fees, 'premium'), 300)
+  assert.deepEqual(defaults.fees, {
+    standard: 6,
+    verified: 5,
+    premium: 3,
+    minimum: 100,
+  })
   assert.deepEqual(splitFee({ credits: 45, crypto: 350, earnings: 600 }, 100), {
     credits: 45,
     crypto: 55,
@@ -509,7 +516,7 @@ test(
     const video = await identityVideo(buyer, videoBytes)
     const submitted = ok(
       await buyer('/account/kyc/documents', {
-        documentType: 'aadhaar',
+        documentType: 'identity_card',
         legalName: 'Buyer Test',
         documentNumber: '1234-5678-9012',
         address: '12 Example Street, Test City',
@@ -572,7 +579,7 @@ test(
     const retryVideo = await identityVideo(buyer, retryVideoBytes)
     ok(
       await buyer('/account/kyc/documents', {
-        documentType: 'aadhaar',
+        documentType: 'identity_card',
         legalName: 'Buyer Test',
         documentNumber: '1234-5678-9012',
         address: '12 Example Street, Test City',

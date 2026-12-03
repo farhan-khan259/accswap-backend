@@ -199,7 +199,7 @@ export const settingsSchema = z.object({
   fees: z.object({
     standard: z.number().min(0).max(30),
     verified: z.number().min(0).max(30),
-    reseller: z.number().min(0).max(30),
+    premium: z.number().min(0).max(30),
     minimum: money,
   }),
   holdDays: z.number().int().min(7).max(30),
@@ -237,7 +237,7 @@ export const defaults = {
     'Outdoors',
     'Technology',
   ],
-  fees: { standard: 5, verified: 4, reseller: 3, minimum: 100 },
+  fees: { standard: 6, verified: 5, premium: 3, minimum: 100 },
   holdDays: 7,
   enabledPlatforms: ['youtube', 'facebook', 'tiktok', 'instagram'],
   enableBinance: false,

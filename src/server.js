@@ -163,6 +163,18 @@ if (storedSiteSettings?.premiumPricingVersion !== 1) {
     .collection('settings')
     .updateOne({ _id: 'site' }, { $set: premiumSettings })
 }
+if (storedSiteSettings?.feePricingVersion !== 1) {
+  const savedFees = storedSiteSettings?.fees || defaults.fees
+  const fees = { ...savedFees }
+  fees.premium ??= fees.reseller ?? defaults.fees.premium
+  delete fees.reseller
+  if (fees.standard === 5) fees.standard = defaults.fees.standard
+  if (fees.verified === 4) fees.verified = defaults.fees.verified
+  await db.collection('settings').updateOne(
+    { _id: 'site' },
+    { $set: { fees, feePricingVersion: 1 } },
+  )
+}
 startDelivery(db)
 const settings = async () => {
   const row = await db.collection('settings').findOne({ _id: 'site' })
@@ -171,6 +183,7 @@ const settings = async () => {
   delete fields._id
   delete fields.platformConfigVersion
   delete fields.premiumPricingVersion
+  delete fields.feePricingVersion
   return {
     ...defaults,
     ...fields,

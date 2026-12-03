@@ -11,7 +11,11 @@ const identityVideoUpload = multer({
   limits: { fileSize: 12 * 1024 * 1024, files: 1 },
 })
 const identitySubmission = z.object({
-  documentType: z.enum(['aadhaar', 'pan', 'passport', 'driving_license']),
+  documentType: z.enum([
+    'identity_card',
+    'passport',
+    'driving_license',
+  ]),
   legalName: text(100, 2),
   documentNumber: z
     .string()
