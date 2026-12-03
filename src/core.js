@@ -22,6 +22,31 @@ export const digest = (value) =>
   createHash('sha256').update(value).digest('hex')
 export const date = () => new Date()
 export const days = (n) => n * 86400000
+export function hasPremium(user, now = date()) {
+  const until = user.premiumUntil ?? user.resellerUntil
+  return (
+    ['premium', 'reseller'].includes(user.tier) &&
+    until != null &&
+    new Date(until) > now
+  )
+}
+export function premiumPrice(monthlyPrice, months) {
+  const discount = { 2: 0, 12: 3, 24: 6 }[months]
+  if (discount === undefined)
+    throw bad('Choose a valid Premium membership term.')
+  return Math.round((monthlyPrice * months * (100 - discount)) / 100)
+}
+export function addCalendarMonths(value, months) {
+  const result = new Date(value)
+  const day = result.getUTCDate()
+  result.setUTCDate(1)
+  result.setUTCMonth(result.getUTCMonth() + months)
+  const lastDay = new Date(
+    Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0),
+  ).getUTCDate()
+  result.setUTCDate(Math.min(day, lastDay))
+  return result
+}
 export const bad = (message, status = 400) =>
   Object.assign(new Error(message), { status })
 export function id(value) {
@@ -103,17 +128,20 @@ export async function checkPassword(value, stored = '') {
   const actual = await derive(value, salt || 'accswap-unknown-user', 64)
   return hash && timingSafeEqual(expected, actual)
 }
-export const publicUser = (u) => ({
-  _id: u._id,
-  name: u.name,
-  username: u.username,
-  bio: u.bio,
-  avatar: u.avatar,
-  kyc: u.kyc,
-  tier:
-    u.tier === 'reseller' && u.resellerUntil > date() ? 'reseller' : 'standard',
-  resellerUntil: u.resellerUntil,
-})
+export const publicUser = (u) => {
+  const premiumUntil = u.premiumUntil ?? u.resellerUntil
+  return {
+    _id: u._id,
+    name: u.name,
+    username: u.username,
+    bio: u.bio,
+    avatar: u.avatar,
+    kyc: u.kyc,
+    tier: hasPremium(u) ? 'premium' : 'standard',
+    premiumUntil,
+    resellerUntil: premiumUntil,
+  }
+}
 export const validDealModes = ['fastest', 'safest']
 export function sellerModes(user) {
   return user.selling?.modes || validDealModes
@@ -215,7 +243,7 @@ export const defaults = {
   enableBinance: false,
   enableCard: false,
   pinPrice: 500,
-  resellerPrice: 500,
+  resellerPrice: 600,
   refundPolicy:
     'If a seller cannot complete the transfer or the listing materially differs from what was agreed, open a dispute from your deal room. Support reviews the evidence before issuing a refund. Buyer cancellations are reviewed against the deal status.',
   terms:

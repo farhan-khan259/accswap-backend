@@ -3,13 +3,16 @@ import { ObjectId } from 'mongodb'
 import { z } from 'zod'
 import {
   bad,
+  addCalendarMonths,
   date,
   days,
   demo,
   email,
+  hasPremium,
   id,
   json,
   money,
+  premiumPrice,
   required,
   requireClean,
   sellerModes,
@@ -82,6 +85,21 @@ export const dealStartInput = z.object({
   accessEmail: email,
   termsAccepted: z.literal(true),
 })
+const premiumTerm = z.union([z.literal(2), z.literal(12), z.literal(24)])
+export const walletUpgradeInput = z
+  .object({
+    kind: z.enum(['pin', 'premium', 'reseller']),
+    listing: z.string().optional(),
+    months: premiumTerm.optional(),
+  })
+  .superRefine((input, context) => {
+    if (input.kind === 'premium' && input.months === undefined)
+      context.addIssue({
+        code: 'custom',
+        path: ['months'],
+        message: 'Choose a Premium membership term.',
+      })
+  })
 const reviewReason = text(900, 5)
 
 export async function resolveDeal(
@@ -403,12 +421,11 @@ export function dealsRoutes(db, client, settings, getThread) {
           'The seller must verify their identity before accepting paid deals.',
           409,
         )
-      const tier =
-        req.user.tier === 'reseller' && req.user.resellerUntil > date()
-          ? 'reseller'
-          : req.user.kyc === 'verified'
-            ? 'verified'
-            : 'standard'
+      const tier = hasPremium(req.user)
+        ? 'reseller'
+        : req.user.kyc === 'verified'
+          ? 'verified'
+          : 'standard'
       const charge = fee(listing.price, config.fees, tier)
       const wallet = await balance(db, req.user._id, session)
       const funded = splitFee(wallet, charge)
@@ -606,6 +623,7 @@ export function dealsRoutes(db, client, settings, getThread) {
                     'deposit',
                     'deal_funding',
                     'pin',
+                    'premium',
                     'reseller',
                     'deal_refund',
                   ],
@@ -794,13 +812,7 @@ export function dealsRoutes(db, client, settings, getThread) {
     res.status(201).json(row)
   })
   router.post('/wallet/upgrade', async (req, res) => {
-    const input = json(
-      z.object({
-        kind: z.enum(['pin', 'reseller']),
-        listing: z.string().optional(),
-      }),
-      req.body,
-    )
+    const input = json(walletUpgradeInput, req.body)
     const config = await settings()
     await transact(client, async (session) => {
       const user = await required(users, { _id: req.user._id }, undefined, {
@@ -815,16 +827,19 @@ export function dealsRoutes(db, client, settings, getThread) {
               { session },
             )
           : null
-      if (input.kind === 'reseller' && !demo && user.kyc !== 'verified')
+      if (input.kind !== 'pin' && !demo && user.kyc !== 'verified')
         throw bad('Verify your identity first.', 403)
+      const months = input.kind === 'pin' ? undefined : input.months ?? 2
       const amount =
-        input.kind === 'pin' ? config.pinPrice : config.resellerPrice
+        input.kind === 'pin'
+          ? config.pinPrice
+          : premiumPrice(config.resellerPrice, months)
       const funded = splitFee(await balance(db, user._id, session), amount)
       await ledger(
         db,
         user._id,
         { credits: -funded.credits, crypto: -funded.crypto },
-        input.kind,
+        input.kind === 'pin' ? 'pin' : 'premium',
         target?._id || user._id,
         session,
       )
@@ -840,19 +855,30 @@ export function dealsRoutes(db, client, settings, getThread) {
           },
           { session },
         )
-      else
+      else {
+        const currentUntil = new Date(
+          user.premiumUntil || user.resellerUntil || 0,
+        ).getTime()
+        const premiumUntil = addCalendarMonths(
+          new Date(
+            Math.max(
+              Date.now(),
+              Number.isFinite(currentUntil) ? currentUntil : 0,
+            ),
+          ),
+          months,
+        )
         await users.updateOne(
           { _id: user._id },
           {
             $set: {
-              tier: 'reseller',
-              resellerUntil: new Date(
-                Math.max(Date.now(), +user.resellerUntil || 0) + days(30),
-              ),
+              tier: 'premium',
+              premiumUntil,
             },
           },
           { session },
         )
+      }
     })
     res.json({ ok: true })
   })

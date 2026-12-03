@@ -155,6 +155,14 @@ if (storedSiteSettings) {
       { $set: updatedSettings },
     )
 }
+if (storedSiteSettings?.premiumPricingVersion !== 1) {
+  const premiumSettings = { premiumPricingVersion: 1 }
+  if (storedSiteSettings?.resellerPrice === 500)
+    premiumSettings.resellerPrice = defaults.resellerPrice
+  await db
+    .collection('settings')
+    .updateOne({ _id: 'site' }, { $set: premiumSettings })
+}
 startDelivery(db)
 const settings = async () => {
   const row = await db.collection('settings').findOne({ _id: 'site' })
@@ -162,6 +170,7 @@ const settings = async () => {
   const fields = { ...row }
   delete fields._id
   delete fields.platformConfigVersion
+  delete fields.premiumPricingVersion
   return {
     ...defaults,
     ...fields,

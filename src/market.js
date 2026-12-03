@@ -323,6 +323,7 @@ export function marketRoutes(db, settings) {
             'seller.avatar': 1,
             'seller.kyc': 1,
             'seller.tier': 1,
+            'seller.premiumUntil': 1,
             'seller.resellerUntil': 1,
           },
         },

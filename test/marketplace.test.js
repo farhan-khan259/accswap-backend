@@ -3,16 +3,21 @@ import test from 'node:test'
 import { ObjectId } from 'mongodb'
 import {
   apiOrigin,
+  addCalendarMonths,
   channelUrl,
   defaults,
   fee,
+  hasPremium,
   origin,
   platform,
+  premiumPrice,
+  publicUser,
 } from '../src/core.js'
 import {
   dealStartInput,
   reviewManualDeposit,
   splitFee,
+  walletUpgradeInput,
 } from '../src/deals.js'
 import { oauthDestination } from '../src/auth.js'
 import { isTrc20Address } from '../src/services.js'
@@ -78,6 +83,45 @@ test('fees round in cents, enforce the minimum, and spend credits first', () => 
     credits: 45,
     crypto: 55,
   })
+})
+
+test('Premium pricing and membership terms are validated and calendar-based', () => {
+  assert.equal(defaults.resellerPrice, 600)
+  assert.equal(premiumPrice(600, 2), 1200)
+  assert.equal(premiumPrice(600, 12), 6984)
+  assert.equal(premiumPrice(600, 24), 13536)
+  assert.throws(() => premiumPrice(600, 6))
+  assert.equal(walletUpgradeInput.parse({ kind: 'premium', months: 2 }).months, 2)
+  assert.throws(() => walletUpgradeInput.parse({ kind: 'premium' }))
+  assert.equal(walletUpgradeInput.parse({ kind: 'reseller' }).kind, 'reseller')
+
+  const now = new Date('2025-01-31T12:00:00.000Z')
+  assert.equal(
+    addCalendarMonths(now, 1).toISOString(),
+    '2025-02-28T12:00:00.000Z',
+  )
+  assert.equal(
+    hasPremium(
+      { tier: 'reseller', resellerUntil: '2025-02-28T12:00:00.000Z' },
+      now,
+    ),
+    true,
+  )
+  assert.equal(
+    hasPremium(
+      { tier: 'premium', premiumUntil: '2025-01-30T12:00:00.000Z' },
+      now,
+    ),
+    false,
+  )
+  assert.equal(
+    publicUser({
+      _id: 'legacy',
+      tier: 'reseller',
+      resellerUntil: new Date(Date.now() + 60_000),
+    }).tier,
+    'premium',
+  )
 })
 
 test('deal start requires terms acceptance and normalizes access email', () => {
