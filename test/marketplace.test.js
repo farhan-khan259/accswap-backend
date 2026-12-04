@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { once } from 'node:events'
+import express from 'express'
 import { ObjectId } from 'mongodb'
 import {
   apiOrigin,
@@ -13,15 +15,24 @@ import {
   premiumPrice,
   publicUser,
   settingsSchema,
+  hashPassword,
 } from '../src/core.js'
 import {
   dealStartInput,
+  fundDeal,
+  paymentAvailability,
   reviewManualDeposit,
   splitFee,
   walletUpgradeInput,
 } from '../src/deals.js'
 import { oauthDestination } from '../src/auth.js'
-import { isTrc20Address } from '../src/services.js'
+import {
+  isBep20Address,
+  isBitcoinAddress,
+  isTrc20Address,
+} from '../src/services.js'
+import { authRoutes } from '../src/auth.js'
+import { adminRoutes } from '../src/admin.js'
 import { displayAmount } from '../../frontend/src/preferences.js'
 
 test('platform URLs are normalized and restricted to channel paths', () => {
@@ -76,6 +87,20 @@ test('platform URLs are normalized and restricted to channel paths', () => {
   ])
     assert.throws(() => channelUrl(url, 'instagram'))
 })
+test('manual crypto deposit methods are enabled by default', () => {
+    assert.equal(defaults.enableBinance, true)
+    const methods = paymentAvailability(defaults)
+    if (!methods.demo)
+      assert.deepEqual(
+        Object.fromEntries(
+          ['usdt_bep20', 'usdt_trc20', 'bitcoin_btc'].map((method) => [
+            method,
+            methods[method],
+          ]),
+        ),
+        { usdt_bep20: true, usdt_trc20: true, bitcoin_btc: true },
+      )
+})
 test('fees round in cents, enforce the minimum, and spend credits first', () => {
   assert.equal(fee(1200, defaults.fees, 'standard'), 100)
   assert.equal(fee(10000, defaults.fees, 'standard'), 600)
@@ -91,6 +116,18 @@ test('fees round in cents, enforce the minimum, and spend credits first', () => 
     credits: 45,
     crypto: 55,
   })
+  assert.deepEqual(fundDeal({ credits: 0, crypto: 10600 }, 600, 10000), {
+    credits: 0,
+    crypto: 10600,
+  })
+  assert.deepEqual(fundDeal({ credits: 300, crypto: 200 }, 500), {
+    credits: 300,
+    crypto: 200,
+  })
+  assert.throws(
+    () => fundDeal({ credits: 1000, crypto: 0 }, 100, 10000),
+    { status: 409 },
+  )
 })
 
 test('default FAQs fit the public settings schema', () => {
@@ -108,6 +145,10 @@ test('Premium pricing and membership terms are validated and calendar-based', ()
   assert.equal(premiumPrice(600, 2), 1200)
   assert.equal(premiumPrice(600, 12), 6984)
   assert.equal(premiumPrice(600, 24), 13536)
+  assert.deepEqual(
+    splitFee({ credits: 0, crypto: 1200 }, premiumPrice(600, 2)),
+    { credits: 0, crypto: 1200 },
+  )
   assert.throws(() => premiumPrice(600, 6))
   assert.equal(walletUpgradeInput.parse({ kind: 'premium', months: 2 }).months, 2)
   assert.throws(() => walletUpgradeInput.parse({ kind: 'premium' }))
@@ -171,13 +212,23 @@ test('prices display in USD and OAuth redirects stay local', () => {
   ])
     assert.equal(oauthDestination(value), '/app')
 })
-test('manual deposits accept only TRON TRC20 addresses', () => {
+test('manual deposits validate BEP20, TRC20 and Bitcoin receiving addresses', () => {
+  assert.equal(
+    isBep20Address('0x9Ee4ed8B612884dAd8dFc557C445C0D6b17218eF'),
+    true,
+  )
   assert.equal(
     isTrc20Address('T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb'),
     true,
   )
+  assert.equal(
+    isBitcoinAddress('bc1qafqc5mvua4dayqm024dpe9ee38sqdqe0d6ympf'),
+    true,
+  )
   for (const address of ['', '0x1234', 'Tshort', 'T' + '0'.repeat(33)])
     assert.equal(isTrc20Address(address), false)
+  assert.equal(isBep20Address('0x1234'), false)
+  assert.equal(isBitcoinAddress('bc1not-a-real-address'), false)
 })
 test('manual deposit approval credits once and rejection records its reason', async () => {
   const makeDatabase = (payment) => {
@@ -194,16 +245,23 @@ test('manual deposit approval credits once and rejection records its reason', as
         collection(name) {
           if (name === 'payments')
             return {
-              findOne: async (filter) =>
-                String(state.payment._id) === String(filter._id) &&
-                state.payment.method === filter.method &&
-                state.payment.status === filter.status
+              findOne: async (filter) => {
+                const methodMatches = Array.isArray(filter.method?.$in)
+                  ? filter.method.$in.includes(state.payment.method)
+                  : state.payment.method === filter.method
+                return String(state.payment._id) === String(filter._id) &&
+                  methodMatches &&
+                  state.payment.status === filter.status
                   ? { ...state.payment }
-                  : null,
+                  : null
+              },
               updateOne: async (filter, update) => {
+                const methodMatches = Array.isArray(filter.method?.$in)
+                  ? filter.method.$in.includes(state.payment.method)
+                  : state.payment.method === filter.method
                 if (
                   String(state.payment._id) !== String(filter._id) ||
-                  state.payment.method !== filter.method ||
+                  !methodMatches ||
                   state.payment.status !== filter.status
                 )
                   return { modifiedCount: 0 }
@@ -277,6 +335,27 @@ test('manual deposit approval credits once and rejection records its reason', as
   )
   assert.equal(approved.state.ledger.length, 1)
 
+  const bitcoinPayment = {
+    ...approvedPayment,
+    _id: new ObjectId(),
+    user: new ObjectId(),
+    method: 'bitcoin_btc',
+  }
+  const bitcoin = makeDatabase(bitcoinPayment)
+  await reviewManualDeposit(
+    bitcoin.db,
+    client,
+    bitcoinPayment._id,
+    'approve',
+    '',
+    actor,
+  )
+  assert.equal(bitcoin.state.payment.status, 'paid')
+  assert.equal(
+    bitcoin.state.balances.get(String(bitcoinPayment.user)).crypto,
+    bitcoinPayment.amount,
+  )
+
   const rejectedPayment = {
     ...approvedPayment,
     _id: new ObjectId(),
@@ -295,6 +374,177 @@ test('manual deposit approval credits once and rejection records its reason', as
   assert.equal(rejected.state.payment.reviewNote, 'Screenshot is unclear.')
   assert.equal(rejected.state.ledger.length, 0)
   assert.equal(rejected.state.balances.size, 0)
+})
+test('admin login only creates sessions for staff accounts', async () => {
+  const password = 'test admin password 29123'
+  const hashed = await hashPassword(password)
+  const accounts = new Map([
+    ['buyer@example.test', {
+      _id: new ObjectId(),
+      email: 'buyer@example.test',
+      password: hashed,
+      role: 'user',
+      verified: true,
+    }],
+    ['admin@example.test', {
+      _id: new ObjectId(),
+      email: 'admin@example.test',
+      password: hashed,
+      role: 'admin',
+      verified: true,
+    }],
+  ])
+  const database = {
+    collection(name) {
+      if (name === 'users')
+        return {
+          findOne: async ({ email }) => accounts.get(email) || null,
+        }
+      if (name === 'sessions') return { insertOne: async () => ({}) }
+      return {}
+    },
+  }
+  const app = express()
+  app.use(express.json())
+  app.use('/api/auth', authRoutes(database, {}))
+  app.use((error, _req, res, _next) =>
+    res.status(error.status || 500).json({ error: error.message }),
+  )
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  try {
+    const login = async (path, email) =>
+      fetch(`http://127.0.0.1:${address.port}/api/auth/${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      })
+    const denied = await login('admin/login', 'buyer@example.test')
+    assert.equal(denied.status, 401)
+    assert.equal((await denied.json()).error, 'Invalid email or password.')
+    const accepted = await login('admin/login', 'admin@example.test')
+    assert.equal(accepted.status, 200)
+    assert.equal((await accepted.json()).role, 'admin')
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    )
+  }
+})
+test('admin support inbox lists support messages and accepts replies', async () => {
+  const admin = { _id: new ObjectId(), name: 'Admin', role: 'admin' }
+  const customer = {
+    _id: new ObjectId(),
+    name: 'Customer',
+    email: 'customer@example.test',
+    role: 'user',
+  }
+  const thread = {
+    _id: new ObjectId(),
+    kind: 'support',
+    source: admin._id,
+    members: [customer._id, admin._id],
+    title: 'Accswap support',
+    updatedAt: new Date(),
+  }
+  const firstMessage = {
+    _id: new ObjectId(),
+    thread: thread._id,
+    sender: customer._id,
+    body: 'I need help with my listing.',
+    createdAt: new Date(),
+  }
+  let sent
+  const cursor = (rows) => ({
+    sort() {
+      return this
+    },
+    limit() {
+      return this
+    },
+    toArray: async () => rows,
+  })
+  const database = {
+    collection(name) {
+      if (name === 'threads')
+        return {
+          find: ({ kind }) => cursor(kind === 'support' ? [thread] : []),
+          findOne: async (filter) =>
+            String(filter._id) === String(thread._id) &&
+            filter.kind === 'support'
+              ? thread
+              : null,
+          updateOne: async () => ({ matchedCount: 1 }),
+        }
+      if (name === 'users')
+        return {
+          find: ({ _id }) =>
+            cursor(
+              [admin, customer].filter((person) =>
+                _id.$in.some((member) => String(member) === String(person._id)),
+              ),
+            ),
+        }
+      if (name === 'messages')
+        return {
+          find: () => cursor([firstMessage]),
+        }
+      return {}
+    },
+  }
+  const app = express()
+  app.use(express.json())
+  app.use((req, _res, next) => {
+    req.user = admin
+    next()
+  })
+  app.use(
+    '/api/admin',
+    adminRoutes(
+      database,
+      {},
+      async () => ({}),
+      async () => {},
+      async (target, sender, input) => {
+        sent = { target, sender, input }
+        return { ...input, thread: target._id, sender, staff: true }
+      },
+    ),
+  )
+  app.use((error, _req, res, _next) =>
+    res.status(error.status || 500).json({ error: error.message }),
+  )
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  try {
+    const base = `http://127.0.0.1:${address.port}/api/admin/messages`
+    const listed = await fetch(base)
+    assert.equal(listed.status, 200)
+    assert.equal((await listed.json())[0].people[0].name, customer.name)
+
+    const history = await fetch(base + '/' + thread._id + '/messages')
+    assert.equal(history.status, 200)
+    assert.equal((await history.json())[0].body, firstMessage.body)
+
+    const reply = await fetch(base + '/' + thread._id + '/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body: 'We can help with that.' }),
+    })
+    assert.equal(reply.status, 201)
+    assert.equal(sent.target.kind, 'support')
+    assert.equal(String(sent.sender), String(admin._id))
+    assert.equal(sent.input.body, 'We can help with that.')
+
+    const dealThread = await fetch(base + '/' + new ObjectId())
+    assert.equal(dealThread.status, 404)
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    )
+  }
 })
 const base = process.env.ACCSWAP_TEST_URL
 const adminEmail = process.env.ACCSWAP_TEST_ADMIN

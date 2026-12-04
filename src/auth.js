@@ -151,6 +151,20 @@ export function authRoutes(db, client) {
         url,
     )
   }
+  async function login(req, res, staffOnly = false) {
+    const input = json(
+      z.object({ email, password: z.string().min(1).max(128) }),
+      req.body,
+    )
+    const user = await users.findOne({ email: input.email })
+    if (!(await checkPassword(input.password, user?.password)) || user.blocked)
+      throw bad('Invalid email or password.', 401)
+    if (staffOnly && !['admin', 'moderator'].includes(user.role))
+      throw bad('Invalid email or password.', 401)
+    if (emailVerificationRequired && !user.verified)
+      throw bad('Verify your email before signing in.', 403)
+    await signIn(res, user)
+  }
   async function applyRecovery(user, kind, update, session) {
     const result = await users.updateOne(
       { _id: user, blocked: { $ne: true } },
@@ -370,18 +384,8 @@ export function authRoutes(db, client) {
     await sendLink(user, 'verify')
     res.status(201).json({ pending: true })
   })
-  router.post('/login', async (req, res) => {
-    const input = json(
-      z.object({ email, password: z.string().min(1).max(128) }),
-      req.body,
-    )
-    const user = await users.findOne({ email: input.email })
-    if (!(await checkPassword(input.password, user?.password)) || user.blocked)
-      throw bad('Invalid email or password.', 401)
-    if (emailVerificationRequired && !user.verified)
-      throw bad('Verify your email before signing in.', 403)
-    await signIn(res, user)
-  })
+  router.post('/login', (req, res) => login(req, res))
+  router.post('/admin/login', (req, res) => login(req, res, true))
   router.post('/logout', async (req, res) => {
     if (typeof req.cookies.accswap_session === 'string')
       await sessions.deleteOne({ _id: digest(req.cookies.accswap_session) })

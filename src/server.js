@@ -116,6 +116,11 @@ const normalizeEnabledPlatforms = (platforms) => [
 ]
 const storedSiteSettings = await db.collection('settings').findOne({ _id: 'site' })
 if (storedSiteSettings) {
+  if (storedSiteSettings.manualCryptoVersion !== 1)
+    await db.collection('settings').updateOne(
+      { _id: 'site' },
+      { $set: { enableBinance: true, manualCryptoVersion: 1 } },
+    )
   const savedPlatforms =
     storedSiteSettings.enabledPlatforms || defaults.enabledPlatforms
   const normalizedPlatforms = normalizeEnabledPlatforms(savedPlatforms)
@@ -219,6 +224,7 @@ const settings = async () => {
   delete fields.premiumPricingVersion
   delete fields.feePricingVersion
   delete fields.faqContentVersion
+  delete fields.manualCryptoVersion
   return {
     ...defaults,
     ...fields,
@@ -295,7 +301,16 @@ app.get('/api/site', async (_req, res) => {
 })
 const chat = chatRoutes(db, client, settings)
 app.use('/api/auth', authRoutes(db, client))
-app.use('/api/admin', adminRoutes(db, client, settings, chat.sendDealMessage))
+app.use(
+  '/api/admin',
+  adminRoutes(
+    db,
+    client,
+    settings,
+    chat.sendDealMessage,
+    chat.sendSupportMessage,
+  ),
+)
 app.use(
   '/api',
   marketRoutes(db, settings),

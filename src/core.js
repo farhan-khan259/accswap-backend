@@ -240,7 +240,7 @@ export const defaults = {
   fees: { standard: 6, verified: 5, premium: 3, minimum: 100 },
   holdDays: 7,
   enabledPlatforms: ['youtube', 'facebook', 'tiktok', 'instagram'],
-  enableBinance: false,
+  enableBinance: true,
   enableCard: false,
   pinPrice: 500,
   resellerPrice: 600,
@@ -249,7 +249,7 @@ export const defaults = {
   terms:
     'List only creator accounts or pages you have authority to manage and can transfer through an authorized process. Keep passwords, recovery codes and payment details out of chat. Use the deal room to document each step.',
   privacy:
-    'Accswap uses your profile and transaction information to provide the marketplace. Manual identity checks collect the details and document images you submit, plus a silent 12-second camera video. An Accswap admin reviews submissions manually; no automated face recognition is used. Unsubmitted uploads expire after 24 hours. After a decision, document images and entered identity details are deleted, while the video is kept as admin-only proof until the account and verification records are deleted. USDT deposit screenshots are stored privately with the payment review record and can be accessed only by the submitting account and full admins. Account deletion requests are handled by support and do not automatically erase account data or media. Contact support to request access to or deletion of your information.',
+    'Accswap uses your profile and transaction information to provide the marketplace. Manual identity checks collect the details and document images you submit, plus a silent 12-second camera video. An Accswap admin reviews submissions manually; no automated face recognition is used. Unsubmitted uploads expire after 24 hours. After a decision, document images and entered identity details are deleted, while the video is kept as admin-only proof until the account and verification records are deleted. Crypto deposit screenshots are stored privately with the payment review record and can be accessed only by the submitting account and full admins. Account deletion requests are handled by support and do not automatically erase account data or media. Contact support to request access to or deletion of your information.',
   faqs: [
     {
       question: 'Is it safe to buy or sell social media accounts on AccSwap?',
@@ -274,7 +274,7 @@ export const defaults = {
     {
       question: 'What payment methods does AccSwap accept?',
       answer:
-        'Available methods depend on site configuration. Wallets can use service credits and, when enabled, manually reviewed USDT deposits on TRC20. Hosted card checkout is available only when a payment provider is configured. Check your wallet for the methods currently enabled; USDC and Apple Pay are not currently advertised as supported methods.',
+        'Available methods depend on site configuration. Wallets can use service credits and, when enabled, manually reviewed USDT deposits on BSC (BEP20) or TRON (TRC20), and Bitcoin (BTC) deposits. Hosted card checkout is available only when a payment provider is configured. Check your wallet for the methods currently enabled; USDC and Apple Pay are not currently advertised as supported methods.',
     },
     {
       question: 'How do I verify an account before buying?',

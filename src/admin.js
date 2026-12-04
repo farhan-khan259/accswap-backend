@@ -23,6 +23,7 @@ import {
   resolveDeal,
   transact,
 } from './deals.js'
+import { isManualCryptoMethod } from './services.js'
 
 const tables = {
   listings: {
@@ -99,15 +100,115 @@ const tables = {
   reports: { listing: 1, user: 1, reason: 1, status: 1, createdAt: 1 },
   audit: { actor: 1, action: 1, target: 1, createdAt: 1 },
 }
-export function adminRoutes(db, client, settings, sendDealMessage) {
+export function adminRoutes(
+  db,
+  client,
+  settings,
+  sendDealMessage,
+  sendSupportMessage,
+) {
   const router = Router()
   router.use(signedIn, adminOnly)
   const listings = db.collection('listings'),
-    users = db.collection('users')
+    users = db.collection('users'),
+    threads = db.collection('threads'),
+    messages = db.collection('messages'),
+    media = db.collection('media')
   const audit = (actor, action, target, session) =>
     db
       .collection('audit')
       .insertOne({ actor, action, target, createdAt: date() }, { session })
+  const supportThread = (threadId) =>
+    required(
+      threads,
+      { _id: id(threadId), kind: 'support' },
+      'Support conversation not found.',
+    )
+  const threadPeople = async (thread) => {
+    const people = await users
+      .find(
+        { _id: { $in: thread.members } },
+        { projection: { name: 1, username: 1, email: 1, role: 1 } },
+      )
+      .toArray()
+    return thread.members
+      .map((member) => people.find((person) => same(person._id, member)))
+      .filter(Boolean)
+  }
+  router.get('/messages', async (_req, res) => {
+    const rows = await threads
+      .find({ kind: 'support' })
+      .sort({ updatedAt: -1 })
+      .limit(100)
+      .toArray()
+    const people = await users
+      .find(
+        { _id: { $in: rows.flatMap((row) => row.members) } },
+        { projection: { name: 1, username: 1, email: 1, role: 1 } },
+      )
+      .toArray()
+    res.json(
+      rows.map((row) => ({
+        ...row,
+        people: row.members
+          .map((member) => people.find((person) => same(person._id, member)))
+          .filter(Boolean),
+      })),
+    )
+  })
+  router.get('/messages/:id', async (req, res) => {
+    const thread = await supportThread(req.params.id)
+    res.json({ ...thread, people: await threadPeople(thread) })
+  })
+  router.get('/messages/:id/messages', async (req, res) => {
+    const thread = await supportThread(req.params.id)
+    const before = req.query.before ? id(req.query.before) : null
+    const rows = await messages
+      .find({
+        thread: thread._id,
+        ...(before ? { _id: { $lt: before } } : {}),
+      })
+      .sort({ _id: -1 })
+      .limit(50)
+      .toArray()
+    if (!before)
+      await threads.updateOne(
+        { _id: thread._id },
+        { $max: { ['seen.' + req.user._id]: rows[0]?.createdAt || date() } },
+      )
+    const people = await threadPeople(thread)
+    res.json(
+      rows.reverse().map((row) => ({
+        ...row,
+        name:
+          people.find((person) => same(person._id, row.sender))?.name ||
+          (row.staff ? 'Accswap team' : 'Marketplace user'),
+      })),
+    )
+  })
+  router.post('/messages/:id/messages', async (req, res) => {
+    const thread = await supportThread(req.params.id)
+    const input = json(
+      z.object({ body: text(1800, 0), image: z.string().optional() }),
+      req.body,
+    )
+    if (!input.body && !input.image)
+      throw bad('Write a message or attach an image.')
+    requireClean(input.body)
+    if (input.image)
+      await required(
+        media,
+        {
+          _id: id(input.image),
+          owner: req.user._id,
+          purpose: { $nin: ['identity', 'identity-upload'] },
+        },
+        'The attachment is unavailable.',
+      )
+    res
+      .status(201)
+      .json(await sendSupportMessage(thread, req.user._id, input))
+  })
   router.get('/overview', async (_req, res) => {
     const [
       users,
@@ -587,7 +688,7 @@ export function adminRoutes(db, client, settings, sendDealMessage) {
     const payments = db.collection('payments')
     const paymentId = id(req.params.id)
     const payment = await required(payments, { _id: paymentId })
-    if (payment.method === 'usdt_trc20') {
+    if (isManualCryptoMethod(payment.method)) {
       const input = json(
         z.object({
           action: z.enum(['approve', 'reject']),

@@ -175,8 +175,11 @@ export function chatRoutes(db, client, settings) {
         await db.collection('audit').insertOne(
           {
             actor: sender,
-            action: 'deal.message.sent',
-            target: thread.source,
+            action:
+              thread.kind === 'deal'
+                ? 'deal.message.sent'
+                : 'support.message.sent',
+            target: thread.kind === 'deal' ? thread.source : thread._id,
             createdAt: date(),
           },
           { session },
@@ -195,7 +198,7 @@ export function chatRoutes(db, client, settings) {
         { session },
       )
       for (const user of thread.members.filter(
-        (member) => staff || !same(member, sender),
+        (member) => !same(member, sender),
       )) {
         await notify(
           db,
@@ -220,6 +223,12 @@ export function chatRoutes(db, client, settings) {
     )
     return sendMessage(thread, sender, { body }, true)
   }
+  async function sendSupportMessage(thread, sender, input) {
+    if (thread.kind !== 'support')
+      throw bad('Support conversation not found.', 404)
+    requireClean(input.body)
+    return sendMessage(thread, sender, input, true)
+  }
   router.post('/chat/:id/messages', async (req, res) => {
     const input = json(
       z.object({ body: text(1800, 0), image: z.string().optional() }),
@@ -237,5 +246,5 @@ export function chatRoutes(db, client, settings) {
       })
     res.status(201).json(await sendMessage(thread, req.user._id, input))
   })
-  return { router, getThread, sendDealMessage }
+  return { router, getThread, sendDealMessage, sendSupportMessage }
 }

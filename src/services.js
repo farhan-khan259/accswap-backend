@@ -1,6 +1,21 @@
 import { createHmac } from 'node:crypto'
 import { bad, code, demo, env, origin } from './core.js'
 
+export const manualCryptoMethods = [
+  'usdt_bep20',
+  'usdt_trc20',
+  'bitcoin_btc',
+]
+export const isManualCryptoMethod = (method) =>
+  manualCryptoMethods.includes(method)
+export const manualCryptoLabel = (method) =>
+  ({
+    usdt_bep20: 'USDT · BSC (BEP20)',
+    usdt_trc20: 'USDT · TRON (TRC20)',
+    bitcoin_btc: 'Bitcoin (BTC)',
+  })[method] || 'Crypto'
+export const isBep20Address = (value) =>
+  typeof value === 'string' && /^0x[a-f\d]{40}$/i.test(value.trim())
 export const kycReady = () =>
   Boolean(env.SUMSUB_APP_TOKEN && env.SUMSUB_SECRET && env.SUMSUB_LEVEL)
 export const youtubeReady = () => Boolean(env.YOUTUBE_API_KEY)
@@ -14,11 +29,29 @@ export const binanceReady = () =>
   )
 export const isTrc20Address = (value) =>
   typeof value === 'string' && /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(value.trim())
-export const trc20Address = () =>
-  isTrc20Address(env.BINANCE_TRC20_ADDRESS)
-    ? env.BINANCE_TRC20_ADDRESS.trim()
-    : ''
-export const manualCryptoReady = () => Boolean(!demo && trc20Address())
+export const trc20Address = () => {
+  const address =
+    env.BINANCE_TRC20_ADDRESS || 'TLsuVq9QLk3UEdUaxiURVogkaDfZDTxauj'
+  return isTrc20Address(address) ? address.trim() : ''
+}
+export const isBitcoinAddress = (value) =>
+  typeof value === 'string' &&
+  /^bc1[ac-hj-np-z02-9]{11,87}$/i.test(value.trim())
+export const manualCryptoAddresses = () => {
+  const bep20 =
+    env.BSC_BEP20_ADDRESS ||
+    '0x9Ee4ed8B612884dAd8dFc557C445C0D6b17218eF'
+  const bitcoin =
+    env.BITCOIN_BTC_ADDRESS ||
+    'bc1qafqc5mvua4dayqm024dpe9ee38sqdqe0d6ympf'
+  return {
+    usdt_bep20: isBep20Address(bep20) ? bep20.trim() : '',
+    usdt_trc20: trc20Address(),
+    bitcoin_btc: isBitcoinAddress(bitcoin) ? bitcoin.trim() : '',
+  }
+}
+export const manualCryptoReady = () =>
+  Boolean(!demo && Object.values(manualCryptoAddresses()).some(Boolean))
 export const cardReady = () =>
   Boolean(
     !demo &&

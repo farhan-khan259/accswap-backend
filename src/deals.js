@@ -26,7 +26,11 @@ import {
   cardReady,
   checkCheckout,
   createCheckout,
+  isManualCryptoMethod,
   manualCryptoReady,
+  manualCryptoAddresses,
+  manualCryptoLabel,
+  manualCryptoMethods,
   trc20Address,
 } from './services.js'
 import { notify } from './market.js'
@@ -67,10 +71,26 @@ export function splitFee(wallet, amount) {
   const credits = Math.min(wallet.credits, amount)
   return { credits, crypto: amount - credits }
 }
+export function fundDeal(wallet, feeAmount, listingPrice = 0) {
+  const funded = splitFee(wallet, feeAmount)
+  funded.crypto += listingPrice
+  if (funded.crypto > wallet.crypto)
+    throw bad(
+      'Your wallet balance is insufficient. Add service credits or crypto to continue.',
+      409,
+    )
+  return funded
+}
 export function paymentAvailability(config) {
+  const addresses = manualCryptoAddresses()
   return {
     binance: false,
-    usdt_trc20: config.enableBinance && manualCryptoReady(),
+    ...Object.fromEntries(
+      manualCryptoMethods.map((method) => [
+        method,
+        config.enableBinance && manualCryptoReady() && Boolean(addresses[method]),
+      ]),
+    ),
     card: config.enableCard && cardReady(),
     demo,
   }
@@ -266,7 +286,7 @@ export async function finishPayout(
 export async function reconcilePayment(db, client, payment) {
   if (payment.status === 'paid') return { status: 'paid' }
   if (payment.status !== 'pending') throw bad('Payment was not started.', 409)
-  if (payment.method === 'usdt_trc20')
+  if (isManualCryptoMethod(payment.method))
     throw bad('This deposit is awaiting manual admin review.', 409)
   if (
     (payment.method === 'demo' && !demo) ||
@@ -312,7 +332,7 @@ export async function reviewManualDeposit(
     const payments = db.collection('payments')
     const filter = {
       _id: paymentId,
-      method: 'usdt_trc20',
+      method: { $in: manualCryptoMethods },
       status: 'pending',
     }
     const payment = await payments.findOne(filter, { session })
@@ -346,8 +366,8 @@ export async function reviewManualDeposit(
       payment.user,
       status === 'paid' ? 'Deposit approved' : 'Deposit rejected',
       status === 'paid'
-        ? 'Your USDT TRC20 deposit has been approved and added to your wallet.'
-        : 'Your USDT TRC20 deposit was rejected: ' + note,
+        ? `Your ${manualCryptoLabel(payment.method)} deposit has been approved and added to your wallet.`
+        : `Your ${manualCryptoLabel(payment.method)} deposit was rejected: ${note}`,
       '/app/wallet',
       session,
     )
@@ -383,11 +403,6 @@ export function dealsRoutes(db, client, settings, getThread) {
   router.post('/deals', async (req, res) => {
     const input = json(dealStartInput, req.body)
     const config = await settings()
-    const available = paymentAvailability(config)
-    if (!demo && !available.binance && !available.card)
-      throw bad('Checkout will open after payment setup.', 503)
-    if (!demo && input.mode === 'fastest' && !available.binance)
-      throw bad('Funded deals require Binance Pay.', 503)
     const dealId = new ObjectId()
     const deal = await transact(client, async (session) => {
       const listing = await required(
@@ -428,8 +443,11 @@ export function dealsRoutes(db, client, settings, getThread) {
           : 'standard'
       const charge = fee(listing.price, config.fees, tier)
       const wallet = await balance(db, req.user._id, session)
-      const funded = splitFee(wallet, charge)
-      if (input.mode === 'fastest') funded.crypto += listing.price
+      const funded = fundDeal(
+        wallet,
+        charge,
+        input.mode === 'fastest' ? listing.price : 0,
+      )
       const createdAt = date()
       const row = {
         _id: dealId,
@@ -685,6 +703,7 @@ export function dealsRoutes(db, client, settings, getThread) {
         spending: totals?.spending || 0,
       },
       methods: paymentAvailability(config),
+      depositAddresses: config.enableBinance ? manualCryptoAddresses() : {},
       depositAddress:
         config.enableBinance && manualCryptoReady() ? trc20Address() : '',
     })
@@ -692,7 +711,13 @@ export function dealsRoutes(db, client, settings, getThread) {
   router.post('/wallet/topups', async (req, res) => {
     const input = json(
       z.object({
-        method: z.enum(['usdt_trc20', 'card', 'demo']),
+        method: z.enum([
+          'usdt_bep20',
+          'usdt_trc20',
+          'bitcoin_btc',
+          'card',
+          'demo',
+        ]),
         amount: money.min(200),
         proof: z.string().regex(/^[a-f\d]{24}$/i).optional(),
       }),
@@ -701,10 +726,10 @@ export function dealsRoutes(db, client, settings, getThread) {
     const available = paymentAvailability(await settings())
     if (!available[input.method])
       throw bad('This payment method is currently unavailable.', 503)
-    if (input.method === 'usdt_trc20' && !input.proof)
-      throw bad('Upload a screenshot of your USDT TRC20 payment.')
-    if (input.method !== 'usdt_trc20' && input.proof)
-      throw bad('Payment proof is only required for USDT TRC20 deposits.')
+    if (isManualCryptoMethod(input.method) && !input.proof)
+      throw bad('Upload a screenshot of your crypto payment.')
+    if (!isManualCryptoMethod(input.method) && input.proof)
+      throw bad('Payment proof is only required for crypto deposits.')
     const payment = {
       _id: new ObjectId(),
       user: req.user._id,
@@ -712,9 +737,14 @@ export function dealsRoutes(db, client, settings, getThread) {
       amount: input.amount,
       createdAt: date(),
     }
-    if (input.method === 'usdt_trc20') {
+    if (isManualCryptoMethod(input.method)) {
       payment.proof = id(input.proof)
-      payment.network = 'TRC20'
+      payment.network = {
+        usdt_bep20: 'BEP20',
+        usdt_trc20: 'TRC20',
+        bitcoin_btc: 'Bitcoin',
+      }[input.method]
+      payment.asset = input.method === 'bitcoin_btc' ? 'BTC' : 'USDT'
       payment.status = 'pending'
       await transact(client, async (session) => {
         const media = db.collection('media')
