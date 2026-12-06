@@ -55,7 +55,7 @@ const profileSchema = z.object({
   country: z
     .string()
     .trim()
-    .regex(/^[A-Z]{2}$/),
+    .regex(/^([A-Z]{2})?$/),
   avatar: z
     .string()
     .regex(/^[a-f\d]{24}$/i)
