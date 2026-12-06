@@ -20,7 +20,7 @@ import {
   text,
 } from './core.js'
 import { signedIn } from './auth.js'
-import { youtubeProfile } from './services.js'
+import { youtubeProfile, youtubeThumbnail } from './services.js'
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -560,8 +560,29 @@ export function marketRoutes(db, settings) {
   router.post('/lookup', signedIn, async (req, res) => {
     const input = json(z.object({ url: z.string().max(500) }), req.body)
     const profile = await youtubeProfile(channelUrl(input.url, 'youtube'))
-    const { description, ...publicInfo } = profile
-    res.json(publicInfo)
+    const { description, thumbnail, ...publicInfo } = profile
+    let cover = null
+    let imageWarning = ''
+    if (thumbnail) {
+      try {
+        const image = await youtubeThumbnail(thumbnail)
+        const result = await media.insertOne({
+          owner: req.user._id,
+          mime: image.mime,
+          bytes: image.bytes,
+          purpose: 'listing-cover',
+          createdAt: date(),
+        })
+        cover = result.insertedId
+      } catch (error) {
+        if (!error.status) throw error
+        imageWarning = 'Channel details loaded, but the profile image could not be fetched. Upload a cover image manually.'
+      }
+    } else {
+      imageWarning =
+        'Channel details loaded, but YouTube did not provide a profile image. Upload a cover image manually.'
+    }
+    res.json({ ...publicInfo, ...(cover ? { cover } : {}), imageWarning })
   })
   router.get('/my/listings', signedIn, async (req, res) => {
     const page = Math.max(1, Math.min(100000, cents(req.query.page, 1)))

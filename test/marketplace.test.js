@@ -30,6 +30,7 @@ import {
   isBep20Address,
   isBitcoinAddress,
   isTrc20Address,
+  youtubeThumbnail,
 } from '../src/services.js'
 import { authRoutes } from '../src/auth.js'
 import { adminRoutes } from '../src/admin.js'
@@ -229,6 +230,12 @@ test('manual deposits validate BEP20, TRC20 and Bitcoin receiving addresses', ()
     assert.equal(isTrc20Address(address), false)
   assert.equal(isBep20Address('0x1234'), false)
   assert.equal(isBitcoinAddress('bc1not-a-real-address'), false)
+})
+test('YouTube thumbnail fetching only accepts trusted YouTube image hosts', async () => {
+  await assert.rejects(
+    () => youtubeThumbnail('https://example.com/avatar.jpg'),
+    { status: 502 },
+  )
 })
 test('manual deposit approval credits once and rejection records its reason', async () => {
   const makeDatabase = (payment) => {

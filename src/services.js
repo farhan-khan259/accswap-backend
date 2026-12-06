@@ -100,7 +100,54 @@ export async function youtubeProfile(url) {
     audience: Number(row.statistics.subscriberCount || 0),
     views: Number(row.statistics.viewCount || 0),
     videos: Number(row.statistics.videoCount || 0),
+    thumbnail:
+      row.snippet.thumbnails?.high?.url ||
+      row.snippet.thumbnails?.medium?.url ||
+      row.snippet.thumbnails?.default?.url ||
+      null,
   }
+}
+export async function youtubeThumbnail(url) {
+  let parsed
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw bad('YouTube channel image URL is invalid.', 502)
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    !['yt3.ggpht.com', 'yt3.googleusercontent.com'].includes(parsed.hostname)
+  )
+    throw bad('YouTube returned an unsupported channel image URL.', 502)
+  let response
+  try {
+    response = await fetch(parsed, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    })
+  } catch {
+    throw bad('YouTube channel image could not be fetched.', 502)
+  }
+  if (!response.ok) throw bad('YouTube channel image could not be fetched.', 502)
+  const contentType = response.headers.get('content-type')?.split(';')[0]
+  const mime = ['image/jpeg', 'image/png', 'image/webp'].includes(contentType)
+    ? contentType
+    : null
+  const contentLength = Number(response.headers.get('content-length') || 0)
+  if (!mime || contentLength > 2 * 1024 * 1024)
+    throw bad('YouTube returned an unsupported channel image.', 502)
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (!bytes.length || bytes.length > 2 * 1024 * 1024)
+    throw bad('YouTube channel image is too large.', 502)
+  const valid =
+    (mime === 'image/jpeg' && bytes.subarray(0, 3).toString('hex') === 'ffd8ff') ||
+    (mime === 'image/png' &&
+      bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') ||
+    (mime === 'image/webp' &&
+      bytes.subarray(0, 4).toString() === 'RIFF' &&
+      bytes.subarray(8, 12).toString() === 'WEBP')
+  if (!valid) throw bad('YouTube returned an invalid channel image.', 502)
+  return { bytes, mime }
 }
 export function sumsub(method, path, body = '') {
   const ts = String(Math.floor(Date.now() / 1000))
