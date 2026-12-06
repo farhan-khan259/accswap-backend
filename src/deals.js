@@ -103,6 +103,11 @@ export const dealStartInput = z.object({
   mode,
   expectedPrice: money,
   accessEmail: email,
+  facebookProfileLink: z
+    .string()
+    .trim()
+    .max(2048)
+    .optional(),
   termsAccepted: z.literal(true),
 })
 const premiumTerm = z.union([z.literal(2), z.literal(12), z.literal(24)])
@@ -423,6 +428,23 @@ export function dealsRoutes(db, client, settings, getThread) {
         throw bad('You cannot buy your own listing.')
       if (listing.price !== input.expectedPrice)
         throw bad('Price changed. Reload the listing before continuing.', 409)
+      if (listing.platform === 'facebook') {
+        if (!input.facebookProfileLink)
+          throw bad('A Facebook profile link is required.', 400)
+        let host = ''
+        try {
+          host = new URL(input.facebookProfileLink).hostname
+        } catch {
+          throw bad('Enter a valid Facebook profile link.', 400)
+        }
+        if (
+          host !== 'facebook.com' &&
+          host !== 'www.facebook.com' &&
+          host !== 'fb.com' &&
+          host !== 'www.fb.com'
+        )
+          throw bad('Enter a valid Facebook profile link.', 400)
+      }
       const seller = await required(
         users,
         { _id: listing.owner, blocked: { $ne: true } },
@@ -460,6 +482,9 @@ export function dealsRoutes(db, client, settings, getThread) {
         fee: charge,
         mode: input.mode,
         accessEmail: input.accessEmail,
+        ...(input.facebookProfileLink
+          ? { facebookProfileLink: input.facebookProfileLink }
+          : {}),
         termsAcceptedAt: createdAt,
         funded,
         holdDays: config.holdDays,
