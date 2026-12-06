@@ -142,9 +142,9 @@ export const publicUser = (u) => {
     resellerUntil: premiumUntil,
   }
 }
-export const validDealModes = ['fastest', 'safest']
+export const validDealModes = ['fastest']
 export function sellerModes(user) {
-  return user.selling?.modes || validDealModes
+  return validDealModes
 }
 export const me = (u) => ({
   ...publicUser(u),
@@ -254,7 +254,7 @@ export const defaults = {
     {
       question: 'Is it safe to buy or sell social media accounts on AccSwap?',
       answer:
-        'AccSwap provides a deal room, wallet tracking, and review steps. In Fastest deals, the buyer funds the listing price and fee through the wallet; payout follows buyer confirmation and admin approval. In Safest deals, only the fee is funded in AccSwap and the listing-price payment is arranged separately. No marketplace can guarantee against platform-level account recovery.',
+        'AccSwap provides a deal room, wallet tracking, and review steps. In Fastest deals, the buyer funds the listing price and fee through the wallet; payout follows buyer confirmation and admin approval. No marketplace can guarantee against platform-level account recovery.',
     },
     {
       question: 'Which platforms can I buy and sell on AccSwap?',
@@ -289,7 +289,7 @@ export const defaults = {
     {
       question: 'What happens if a deal is cancelled or disputed?',
       answer:
-        'Open a dispute in the deal room so admins can review the evidence. Approved refunds return wallet-funded amounts to the original wallet balances. In Safest deals, the listing-price payment is arranged separately and is not refunded through AccSwap.',
+        'Open a dispute in the deal room so admins can review the evidence. Approved refunds return wallet-funded amounts to the original wallet balances.',
     },
   ],
 }

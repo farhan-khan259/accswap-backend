@@ -90,9 +90,9 @@ export function accountRoutes(db, client) {
     const selling = json(
       z.object({
         modes: z
-          .array(z.enum(['fastest', 'safest']))
+          .array(z.enum(['fastest']))
           .min(1)
-          .max(2)
+          .max(1)
           .transform((values) => [...new Set(values)]),
         network: z.enum(['BEP20', 'TRC20']),
         destination: z.string().trim().max(90),

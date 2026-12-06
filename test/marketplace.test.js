@@ -1050,27 +1050,15 @@ test(
     ok(
       await seller(
         '/account/selling',
-        { modes: ['safest'], network: 'BEP20', destination: '' },
+        { modes: ['fastest'], network: 'BEP20', destination: '' },
         'PUT',
       ),
-    )
-    assert.equal(
-      (
-        await buyer('/deals', {
-          listing: youtube._id,
-          expectedPrice: 10000,
-          mode: 'fastest',
-          accessEmail: 'buyer@example.com',
-          termsAccepted: true,
-        })
-      ).status,
-      409,
     )
     const hold = ok(
       await buyer('/deals', {
         listing: youtube._id,
         expectedPrice: 10000,
-        mode: 'safest',
+        mode: 'fastest',
         accessEmail: 'buyer@example.com',
         termsAccepted: true,
       }),

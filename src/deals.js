@@ -97,7 +97,7 @@ export function paymentAvailability(config) {
 }
 const scope = (user) => ({ $or: [{ buyer: user }, { seller: user }] })
 const rowId = (req) => id(req.params.id)
-const mode = z.enum(['fastest', 'safest'])
+const mode = z.literal('fastest')
 export const dealStartInput = z.object({
   listing: z.string(),
   mode,
