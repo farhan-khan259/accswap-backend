@@ -130,6 +130,11 @@ export async function checkPassword(value, stored = '') {
 }
 export const publicUser = (u) => {
   const premiumUntil = u.premiumUntil ?? u.resellerUntil
+  const lastSeenAt = u.lastSeenAt
+  const online = Boolean(
+    lastSeenAt &&
+      new Date(lastSeenAt).getTime() > Date.now() - 2 * 60 * 1000,
+  )
   return {
     _id: u._id,
     name: u.name,
@@ -140,6 +145,8 @@ export const publicUser = (u) => {
     tier: hasPremium(u) ? 'premium' : 'standard',
     premiumUntil,
     resellerUntil: premiumUntil,
+    online,
+    lastSeenAt: lastSeenAt || null,
   }
 }
 export const validDealModes = ['fastest']

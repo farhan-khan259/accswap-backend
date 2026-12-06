@@ -325,6 +325,7 @@ export function marketRoutes(db, settings) {
             'seller.tier': 1,
             'seller.premiumUntil': 1,
             'seller.resellerUntil': 1,
+            'seller.lastSeenAt': 1,
           },
         },
       ])

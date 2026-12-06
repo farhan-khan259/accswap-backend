@@ -59,10 +59,16 @@ export function authentication(db) {
       const session = await db
         .collection('sessions')
         .findOne({ _id: digest(token), expiresAt: { $gt: date() } })
-      if (session)
+      if (session) {
         req.user = await db
           .collection('users')
           .findOne({ _id: session.user, blocked: { $ne: true } })
+        if (req.user)
+          await db.collection('users').updateOne(
+            { _id: req.user._id },
+            { $set: { lastSeenAt: date() } },
+          )
+      }
     }
     next()
   }
@@ -387,8 +393,14 @@ export function authRoutes(db, client) {
   router.post('/login', (req, res) => login(req, res))
   router.post('/admin/login', (req, res) => login(req, res, true))
   router.post('/logout', async (req, res) => {
-    if (typeof req.cookies.accswap_session === 'string')
+    if (typeof req.cookies.accswap_session === 'string') {
+      if (req.user)
+        await users.updateOne(
+          { _id: req.user._id },
+          { $set: { lastSeenAt: null } },
+        )
       await sessions.deleteOne({ _id: digest(req.cookies.accswap_session) })
+    }
     res
       .clearCookie('accswap_session', { ...cookie, maxAge: undefined })
       .json({ ok: true })
