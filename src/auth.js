@@ -1,9 +1,9 @@
 import { Router } from 'express'
 import { randomInt } from 'node:crypto'
 import rateLimit from 'express-rate-limit'
-import nodemailer from 'nodemailer'
 import { ObjectId } from 'mongodb'
 import { z } from 'zod'
+import { mail } from './mail.js'
 import {
   bad,
   apiOrigin,
@@ -93,7 +93,6 @@ export function authRoutes(db, client) {
   const sessions = db.collection('sessions')
   const tokens = db.collection('tokens')
   const frontendRedirect = (path) => new URL(path, origin).toString()
-  const mail = env.SMTP_URL ? nodemailer.createTransport(env.SMTP_URL) : null
   const emailVerificationRequired =
     env.EMAIL_VERIFICATION_REQUIRED !== 'false'
   const send = (to, subject, body) => {

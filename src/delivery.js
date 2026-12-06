@@ -1,19 +1,11 @@
 import { Router } from 'express'
 import { timingSafeEqual } from 'node:crypto'
-import nodemailer from 'nodemailer'
 import webPush from 'web-push'
 import { z } from 'zod'
 import { bad, code, date, digest, env, json, origin } from './core.js'
 import { signedIn } from './auth.js'
+import { mail } from './mail.js'
 
-const mail =
-  env.SMTP_URL && env.MAIL_FROM
-    ? nodemailer.createTransport(env.SMTP_URL, {
-        connectionTimeout: 8000,
-        greetingTimeout: 8000,
-        socketTimeout: 10000,
-      })
-    : null
 const telegramReady = Boolean(
   env.TELEGRAM_BOT_TOKEN &&
     /^[A-Za-z0-9_]{5,32}$/.test(env.TELEGRAM_BOT_USERNAME || '') &&

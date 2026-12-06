@@ -29,10 +29,11 @@ variables or commit them:
   OAuth Web application. Configure the authorized redirect URI as
   `<API_ORIGIN>/api/auth/google/callback`.
 - `SMTP_URL` and `MAIL_FROM`: SMTP connection URL and a sender address verified
-  with the mail provider. For Brevo, use its SMTP relay host and port 465 with
-  `smtps://`; provide the Brevo SMTP login and SMTP key as the URL credentials,
-  URL-encoding each credential if it contains reserved characters. The sender
-  address must also be authorized by the provider.
+  with the mail provider. For Brevo, use its SMTP relay host and port 587 with
+  `smtp://`; provide the Brevo SMTP login and SMTP key as the URL credentials,
+  URL-encoding each credential if it contains reserved characters. The backend
+  requires STARTTLS for this connection. The sender address must also be
+  authorized by the provider.
 
 OAuth sign-in requires both Google credentials. Email verification requires
 working SMTP settings and a sender address; if email is intentionally not being
