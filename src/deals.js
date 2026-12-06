@@ -142,7 +142,7 @@ export async function resolveDeal(
     if (action === 'release') {
       if (deal.status !== 'confirmed' || new Date(deal.releaseAt) > date())
         throw bad('Buyer confirmation and the review period are required.', 409)
-      if (deal.mode === 'fastest')
+      if (deal.mode === 'fastest' && deal.platform === 'youtube')
         await ledger(
           db,
           deal.seller,
@@ -468,7 +468,9 @@ export function dealsRoutes(db, client, settings, getThread) {
       const funded = fundDeal(
         wallet,
         charge,
-        input.mode === 'fastest' ? listing.price : 0,
+        input.mode === 'fastest' && listing.platform === 'youtube'
+          ? listing.price
+          : 0,
       )
       const createdAt = date()
       const row = {
@@ -951,6 +953,7 @@ export function dealsRoutes(db, client, settings, getThread) {
         fee: row.fee,
         date: row.updatedAt,
         mode: row.mode,
+        platform: row.platform,
       })),
     )
   })
