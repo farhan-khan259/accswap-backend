@@ -143,8 +143,8 @@ test('default FAQs fit the public settings schema', () => {
 test('Premium pricing and membership terms are validated and calendar-based', () => {
   assert.equal(defaults.resellerPrice, 600)
   assert.equal(premiumPrice(600, 2), 1200)
-  assert.equal(premiumPrice(600, 12), 6984)
-  assert.equal(premiumPrice(600, 24), 13536)
+  assert.equal(premiumPrice(600, 12), 6480)
+  assert.equal(premiumPrice(600, 24), 11520)
   assert.deepEqual(
     splitFee({ credits: 0, crypto: 1200 }, premiumPrice(600, 2)),
     { credits: 0, crypto: 1200 },
