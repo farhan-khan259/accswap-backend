@@ -31,7 +31,7 @@ export function hasPremium(user, now = date()) {
   )
 }
 export function premiumPrice(monthlyPrice, months) {
-  const discount = { 2: 0, 12: 3, 24: 6 }[months]
+  const discount = { 2: 0, 12: 10, 24: 20 }[months]
   if (discount === undefined)
     throw bad('Choose a valid Premium membership term.')
   return Math.round((monthlyPrice * months * (100 - discount)) / 100)
@@ -276,7 +276,7 @@ export const defaults = {
     {
       question: 'What are the escrow fees and Premium discounts on AccSwap?',
       answer:
-        'Browsing and listing are free. Deal fees are funded when a deal starts: 6% Standard, 5% for identity-verified users, or 3% for active Premium, with a $1 minimum. Premium includes a gold badge and costs $6/month with a 2-month minimum. Prepaid 12- and 24-month plans save 3% and 6%; Premium purchases require identity verification outside demo mode.',
+        'Browsing and listing are free. Deal fees are funded when a deal starts: 6% Standard, 5% for identity-verified users, or 3% for active Premium, with a $1 minimum. Premium includes a gold badge and costs $6/month with a 2-month minimum. Prepaid 12- and 24-month plans save 10% and 20%; Premium purchases require identity verification outside demo mode.',
     },
     {
       question: 'What payment methods does AccSwap accept?',
