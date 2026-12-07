@@ -98,7 +98,7 @@ export const dealStartInput = z.object({
   listing: z.string(),
   mode,
   expectedPrice: money,
-  accessEmail: email,
+  accessEmail: email.optional(),
   facebookProfileLink: z
     .string()
     .trim()
@@ -449,6 +449,8 @@ export function dealsRoutes(db, client, settings, getThread) {
         throw bad(
           'This is an example listing. Publish your own listing to test deals.',
         )
+      if (listing.platform === 'youtube' && !input.accessEmail)
+        throw bad('A YouTube access email is required.', 400)
       if (same(listing.owner, req.user._id))
         throw bad('You cannot buy your own listing.')
       if (listing.price !== input.expectedPrice)
@@ -508,7 +510,7 @@ export function dealsRoutes(db, client, settings, getThread) {
         price: listing.price,
         fee: charge,
         mode: input.mode,
-        accessEmail: input.accessEmail,
+        ...(listing.platform === 'youtube' ? { accessEmail: input.accessEmail } : {}),
         ...(input.facebookProfileLink
           ? { facebookProfileLink: input.facebookProfileLink }
           : {}),
