@@ -406,6 +406,10 @@ test('admin login only creates sessions for staff accounts', async () => {
       if (name === 'users')
         return {
           findOne: async ({ email }) => accounts.get(email) || null,
+          updateOne: async ({ _id }, { $set }) => {
+            const user = [...accounts.values()].find((row) => row._id.equals(_id))
+            Object.assign(user, $set)
+          },
         }
       if (name === 'sessions') return { insertOne: async () => ({}) }
       return {}
@@ -432,7 +436,50 @@ test('admin login only creates sessions for staff accounts', async () => {
     assert.equal((await denied.json()).error, 'Invalid email or password.')
     const accepted = await login('admin/login', 'admin@example.test')
     assert.equal(accepted.status, 200)
-    assert.equal((await accepted.json()).role, 'admin')
+    const account = await accepted.json()
+    assert.equal(account.role, 'admin')
+    assert.equal(account.online, true)
+    assert.ok(account.lastSeenAt)
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    )
+  }
+})
+test('logout preserves the last-seen timestamp', async () => {
+  const user = { _id: new ObjectId(), lastSeenAt: new Date() }
+  let userUpdates = 0
+  let sessionDeletes = 0
+  const database = {
+    collection(name) {
+      if (name === 'users')
+        return { updateOne: async () => { userUpdates += 1 } }
+      if (name === 'sessions')
+        return { deleteOne: async () => { sessionDeletes += 1 } }
+      return {}
+    },
+  }
+  const app = express()
+  app.use((req, _res, next) => {
+    req.cookies = { accswap_session: 'a'.repeat(64) }
+    req.user = user
+    next()
+  })
+  app.use('/api/auth', authRoutes(database, {}))
+  app.use((error, _req, res, _next) =>
+    res.status(error.status || 500).json({ error: error.message }),
+  )
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/auth/logout`,
+      { method: 'POST' },
+    )
+    assert.equal(response.status, 200)
+    assert.equal(userUpdates, 0)
+    assert.equal(sessionDeletes, 1)
   } finally {
     await new Promise((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),

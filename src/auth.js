@@ -63,11 +63,14 @@ export function authentication(db) {
         req.user = await db
           .collection('users')
           .findOne({ _id: session.user, blocked: { $ne: true } })
-        if (req.user)
+        if (req.user) {
+          const lastSeenAt = date()
           await db.collection('users').updateOne(
             { _id: req.user._id },
-            { $set: { lastSeenAt: date() } },
+            { $set: { lastSeenAt } },
           )
+          req.user.lastSeenAt = lastSeenAt
+        }
       }
     }
     next()
@@ -107,6 +110,12 @@ export function authRoutes(db, client) {
       user: user._id,
       expiresAt: new Date(Date.now() + days(14)),
     })
+    const lastSeenAt = date()
+    await users.updateOne(
+      { _id: user._id },
+      { $set: { lastSeenAt } },
+    )
+    user.lastSeenAt = lastSeenAt
     if (redirect)
       return res
         .cookie('accswap_session', token, cookie)
@@ -393,11 +402,6 @@ export function authRoutes(db, client) {
   router.post('/admin/login', (req, res) => login(req, res, true))
   router.post('/logout', async (req, res) => {
     if (typeof req.cookies.accswap_session === 'string') {
-      if (req.user)
-        await users.updateOne(
-          { _id: req.user._id },
-          { $set: { lastSeenAt: null } },
-        )
       await sessions.deleteOne({ _id: digest(req.cookies.accswap_session) })
     }
     res
