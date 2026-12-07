@@ -194,7 +194,6 @@ export function adminRoutes(
     )
     if (!input.body && !input.image)
       throw bad('Write a message or attach an image.')
-    requireClean(input.body)
     if (input.image)
       await required(
         media,

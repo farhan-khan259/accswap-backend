@@ -807,12 +807,12 @@ test('admin support inbox lists support messages and accepts replies', async () 
     const reply = await fetch(base + '/' + thread._id + '/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ body: 'We can help with that.' }),
+      body: JSON.stringify({ body: 'Contact me at help@example.com or +1 202 555 0123.' }),
     })
     assert.equal(reply.status, 201)
     assert.equal(sent.target.kind, 'support')
     assert.equal(String(sent.sender), String(admin._id))
-    assert.equal(sent.input.body, 'We can help with that.')
+    assert.equal(sent.input.body, 'Contact me at help@example.com or +1 202 555 0123.')
 
     const dealThread = await fetch(base + '/' + new ObjectId())
     assert.equal(dealThread.status, 404)

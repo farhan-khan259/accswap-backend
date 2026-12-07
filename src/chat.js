@@ -7,7 +7,6 @@ import {
   id,
   json,
   publicUser,
-  requireClean,
   required,
   same,
   text,
@@ -214,7 +213,6 @@ export function chatRoutes(db, client, settings) {
     return message
   }
   async function sendDealMessage(deal, sender, body) {
-    requireClean(body)
     const thread = await getThread(
       'deal',
       deal._id,
@@ -226,7 +224,6 @@ export function chatRoutes(db, client, settings) {
   async function sendSupportMessage(thread, sender, input) {
     if (thread.kind !== 'support')
       throw bad('Support conversation not found.', 404)
-    requireClean(input.body)
     return sendMessage(thread, sender, input, true)
   }
   router.post('/chat/:id/messages', async (req, res) => {
@@ -236,7 +233,6 @@ export function chatRoutes(db, client, settings) {
     )
     if (!input.body && !input.image)
       throw bad('Write a message or attach an image.')
-    requireClean(input.body)
     const thread = await threadFor(req.params.id, req.user._id)
     if (input.image)
       await required(db.collection('media'), {
