@@ -65,7 +65,7 @@ export const deliveryState = (user) => ({
   telegramLinked: Boolean(user.telegramChat),
   pushSubscribed: Boolean(user.pushSubscriptions?.length),
   preferences: preferences.parse({
-    email: false,
+    email: true,
     push: false,
     telegram: false,
     messages: true,
@@ -223,23 +223,29 @@ export function startDelivery(db) {
           _id: row.user,
           blocked: { $ne: true },
         })
-        const pref = user?.deliveryPreferences
-        if (!pref || !pref[category(row.href)]) continue
+        if (!user) continue
+        const kind = category(row.href)
+        const pref = deliveryState(user).preferences
+        if (!pref[kind]) continue
         // Keep private messages and transaction details within the authenticated app.
         const destination = new URL(row.href, origin).href
         const payload = {
-          title: 'New Accswap update',
-          body: 'Sign in to view your latest activity.',
+          title: kind === 'messages' ? 'New messages' : 'New Accswap update',
+          body: kind === 'messages'
+            ? 'You have 1 new message on Accswap.'
+            : 'Sign in to view your latest activity.',
           url: destination,
         }
         const sent = []
-        if (mail && pref.email && user.verified)
+        if (mail && pref.email && user.verified &&
+            (kind === 'messages' || user.deliveryPreferences?.email === true))
           sent.push(
             mail.sendMail({
               from: env.MAIL_FROM,
               to: user.email,
               subject: payload.title,
-              text: payload.body + '\n' + destination,
+              text: payload.body + '\n' + destination +
+                '\n\nManage email notifications: ' + new URL('/app/notifications/settings', origin).href,
             }),
           )
         if (pushReady && pref.push)
