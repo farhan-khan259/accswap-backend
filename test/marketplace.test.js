@@ -40,7 +40,24 @@ import {
 } from '../src/services.js'
 import { authRoutes } from '../src/auth.js'
 import { adminRoutes } from '../src/admin.js'
+import { encryptCredentials, decryptCredentials } from '../src/credentials.js'
 import { displayAmount } from '../../frontend/src/preferences.js'
+
+test('private deal credentials are encrypted and bound to their deal', () => {
+  const previous = process.env.DEAL_CREDENTIALS_KEY
+  process.env.DEAL_CREDENTIALS_KEY = '12'.repeat(32)
+  try {
+    const data = { username: 'account', password: ' secret ', recovery: 'backup' }
+    const encrypted = encryptCredentials(data, 'deal-one')
+    assert.equal(JSON.stringify(encrypted).includes('secret'), false)
+    assert.deepEqual(decryptCredentials(encrypted, 'deal-one'), data)
+    assert.throws(() => decryptCredentials(encrypted, 'deal-two'))
+    assert.throws(() => decryptCredentials({ ...encrypted, tag: Buffer.alloc(16).toString('base64') }, 'deal-one'))
+  } finally {
+    if (previous === undefined) delete process.env.DEAL_CREDENTIALS_KEY
+    else process.env.DEAL_CREDENTIALS_KEY = previous
+  }
+})
 
 test('platform URLs are normalized and restricted to channel paths', () => {
   assert.equal(

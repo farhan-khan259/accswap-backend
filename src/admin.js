@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { decryptCredentials } from './credentials.js'
 import { z } from 'zod'
 import {
   bad,
@@ -118,6 +119,18 @@ export function adminRoutes(
     db
       .collection('audit')
       .insertOne({ actor, action, target, createdAt: date() }, { session })
+  router.get('/account-details', ownerOnly, async (_req, res) => {
+    res.set('Cache-Control', 'no-store')
+    const rows = await db.collection('deals').find({ accountDetailsSubmittedAt: { $exists: true }, status: { $nin: ['complete', 'refunded'] } }, { projection: { title: 1, platform: 1, status: 1, accountDetailsSubmittedAt: 1 } }).sort({ accountDetailsSubmittedAt: -1 }).limit(100).toArray()
+    res.json(rows)
+  })
+  router.get('/account-details/:id', ownerOnly, async (req, res) => {
+    const dealId = id(req.params.id)
+    const record = await required(db.collection('deal_credentials'), { _id: dealId }, 'Account details not found.')
+    await audit(req.user._id, 'deal.account_details.viewed', dealId)
+    res.set('Cache-Control', 'no-store')
+    res.json(decryptCredentials(record, dealId))
+  })
   const supportThread = (threadId) =>
     required(
       threads,

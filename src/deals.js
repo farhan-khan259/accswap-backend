@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { encryptCredentials } from './credentials.js'
 import { ObjectId } from 'mongodb'
 import { z } from 'zod'
 import {
@@ -175,6 +176,7 @@ export async function resolveDeal(
       { session },
     )
     if (action !== 'resume') {
+      await db.collection('deal_credentials').deleteOne({ _id: deal._id }, { session })
       const seller =
         action === 'refund'
           ? await db
@@ -429,6 +431,18 @@ export function dealsRoutes(db, client, settings, getThread) {
   })
   router.get('/deals/:id', async (req, res) => {
     res.json(await required(deals, { _id: rowId(req), ...scope(req.user._id) }))
+  })
+  router.post('/deals/:id/account-details', async (req, res) => {
+    const input = json(z.object({ username: text(254), password: z.string().min(1).max(512), recovery: z.string().max(4000) }), req.body)
+    const dealId = rowId(req)
+    const encrypted = encryptCredentials(input, dealId)
+    await transact(client, async (session) => {
+      const deal = await required(deals, { _id: dealId, seller: req.user._id, status: 'funded', platform: { $in: ['tiktok', 'instagram', 'facebook'] } }, 'Deal not available for account details.', { session })
+      const updated = await deals.updateOne({ _id: deal._id, status: 'funded', accountDetailsSubmittedAt: { $exists: false } }, { $set: { accountDetailsSubmittedAt: date() } }, { session })
+      if (!updated.modifiedCount) throw bad('Account details have already been submitted.', 409)
+      await db.collection('deal_credentials').insertOne({ _id: deal._id, ...encrypted, createdAt: date() }, { session })
+    })
+    res.status(201).json({ ok: true })
   })
   router.post('/deals', async (req, res) => {
     const input = json(dealStartInput, req.body)

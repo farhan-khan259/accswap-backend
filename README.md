@@ -18,6 +18,13 @@ backend's environment settings.
 
 ## External service configuration
 
+Private deal account submissions require `DEAL_CREDENTIALS_KEY`, a stable, secret
+32-byte key encoded as 64 hexadecimal characters. Generate it with
+`openssl rand -hex 32` and configure it separately from MongoDB. Back up the key
+securely; changing or losing it prevents existing submissions from being read.
+Full admins can view submissions, and views are audited. Submissions are removed
+when a deal is completed or refunded. Configure HTTPS before using this feature.
+
 Set these in `backend/.env` for local development or in the backend service's
 environment settings for deployment. Do not put credentials in frontend
 variables or commit them:
