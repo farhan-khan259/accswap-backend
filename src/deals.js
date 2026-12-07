@@ -449,8 +449,8 @@ export function dealsRoutes(db, client, settings, getThread) {
         throw bad(
           'This is an example listing. Publish your own listing to test deals.',
         )
-      if (listing.platform === 'youtube' && !input.accessEmail)
-        throw bad('A YouTube access email is required.', 400)
+      if (['youtube', 'tiktok', 'instagram'].includes(listing.platform) && !input.accessEmail)
+        throw bad(listing.platform === 'youtube' ? 'A YouTube access email is required.' : 'A recovery email for handover is required.', 400)
       if (same(listing.owner, req.user._id))
         throw bad('You cannot buy your own listing.')
       if (listing.price !== input.expectedPrice)
@@ -510,7 +510,7 @@ export function dealsRoutes(db, client, settings, getThread) {
         price: listing.price,
         fee: charge,
         mode: input.mode,
-        ...(listing.platform === 'youtube' ? { accessEmail: input.accessEmail } : {}),
+        ...(listing.platform !== 'facebook' ? { accessEmail: input.accessEmail } : {}),
         ...(input.facebookProfileLink
           ? { facebookProfileLink: input.facebookProfileLink }
           : {}),
