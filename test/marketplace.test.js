@@ -29,6 +29,7 @@ import {
 } from '../src/deals.js'
 import { oauthDestination } from '../src/auth.js'
 import {
+  apifyProfile,
   isBep20Address,
   isBitcoinAddress,
   isTrc20Address,
@@ -92,6 +93,94 @@ test('platform URLs are normalized and restricted to channel paths', () => {
     'http://instagram.com/sample',
   ])
     assert.throws(() => channelUrl(url, 'instagram'))
+})
+test('Apify profile lookups use the platform Actor and normalize live fields', async () => {
+  const originalFetch = globalThis.fetch
+  const originalToken = process.env.APIFY_API_TOKEN
+  process.env.APIFY_API_TOKEN = 'test-apify-token'
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url: String(url), options })
+    const items = String(url).includes('instagram-profile-scraper')
+      ? [
+          {
+            username: 'sample',
+            fullName: 'Sample Creator',
+            followersCount: 1234,
+            postsCount: 56,
+            biography: 'Live Instagram bio ACC-ABCDE',
+            profilePicUrlHD: 'https://scontent.cdninstagram.com/avatar.jpg',
+          },
+        ]
+      : String(url).includes('tiktok-scraper')
+        ? [
+            {
+              authorMeta: {
+                name: 'sample',
+                nickName: 'Sample TikTok',
+                fans: 2345,
+                video: 67,
+                signature: 'Live TikTok bio ACC-ABCDE',
+                avatar: 'https://p16.tiktokcdn.com/avatar.jpg',
+              },
+            },
+          ]
+        : [
+            {
+              pageUrl: 'https://www.facebook.com/sample',
+              title: 'Sample Page',
+              followers: 3456,
+              intro: 'Live Facebook bio ACC-ABCDE',
+              profilePictureUrl: 'https://scontent.fbcdn.net/avatar.jpg',
+            },
+          ]
+    return new Response(JSON.stringify(items), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+  try {
+    const profiles = [
+      ['instagram', 'https://www.instagram.com/sample', 1234, 'Live Instagram bio'],
+      ['tiktok', 'https://www.tiktok.com/@sample', 2345, 'Live TikTok bio'],
+      ['facebook', 'https://www.facebook.com/sample', 3456, 'Live Facebook bio'],
+    ]
+    for (const [platformName, url, audience, bio] of profiles) {
+      const result = await apifyProfile(platformName, url)
+      assert.equal(result.audience, audience)
+      assert.equal(result.bio, bio + ' ACC-ABCDE')
+    }
+    assert.match(requests[0].url, /apify~instagram-profile-scraper/)
+    assert.deepEqual(JSON.parse(requests[0].options.body), {
+      usernames: ['sample'],
+    })
+    assert.match(requests[1].url, /clockworks~tiktok-scraper/)
+    assert.deepEqual(JSON.parse(requests[1].options.body), {
+      profiles: ['https://www.tiktok.com/@sample'],
+      resultsPerPage: 1,
+      profileScrapeSections: ['videos'],
+      shouldDownloadAvatars: false,
+      shouldDownloadVideos: false,
+    })
+    assert.match(requests[2].url, /apify~facebook-pages-scraper/)
+    assert.deepEqual(JSON.parse(requests[2].options.body), {
+      startUrls: [{ url: 'https://www.facebook.com/sample' }],
+      maxItems: 1,
+    })
+    assert.equal(
+      requests[2].options.headers.Authorization,
+      'Bearer test-apify-token',
+    )
+    assert.ok(
+      requests.every(({ url: requestUrl }) =>
+        !requestUrl.includes('test-apify-token'),
+      ),
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalToken === undefined) delete process.env.APIFY_API_TOKEN
+    else process.env.APIFY_API_TOKEN = originalToken
+  }
 })
 test('only Heleket is offered for live deposits', () => {
   assert.equal(defaults.enableHeleket, true)

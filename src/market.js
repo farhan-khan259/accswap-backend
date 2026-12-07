@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import rateLimit from 'express-rate-limit'
 import { ObjectId } from 'mongodb'
 import multer from 'multer'
 import { z } from 'zod'
@@ -20,7 +21,12 @@ import {
   text,
 } from './core.js'
 import { signedIn } from './auth.js'
-import { youtubeProfile, youtubeThumbnail } from './services.js'
+import {
+  apifyProfile,
+  socialThumbnail,
+  youtubeProfile,
+  youtubeThumbnail,
+} from './services.js'
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -129,9 +135,42 @@ export function notify(db, user, title, body, href, session) {
 
 export function marketRoutes(db, settings) {
   const router = Router()
+  const profileLookupLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 8,
+    keyGenerator: (req) => String(req.user._id),
+    message: { error: 'Profile lookup limit reached. Try again later.' },
+  })
   const listings = db.collection('listings')
   const users = db.collection('users')
   const media = db.collection('media')
+  const saveProfileThumbnail = async (profile, network, owner) => {
+    if (!profile.thumbnail)
+      return {
+        imageWarning:
+          'Profile details loaded, but no profile image was available. Upload a cover image manually.',
+      }
+    try {
+      const image =
+        network === 'youtube'
+          ? await youtubeThumbnail(profile.thumbnail)
+          : await socialThumbnail(profile.thumbnail)
+      const result = await media.insertOne({
+        owner,
+        mime: image.mime,
+        bytes: image.bytes,
+        purpose: 'listing-cover',
+        createdAt: date(),
+      })
+      return { cover: result.insertedId }
+    } catch (error) {
+      if (!error.status) throw error
+      return {
+        imageWarning:
+          'Profile details loaded, but the profile image could not be fetched. Upload a cover image manually.',
+      }
+    }
+  }
   router.get('/listings', async (req, res) => {
     const config = await settings()
     const where = {
@@ -558,33 +597,69 @@ export function marketRoutes(db, settings) {
     })
     res.status(201).json({ _id: result.insertedId })
   })
-  router.post('/lookup', signedIn, async (req, res) => {
-    const input = json(z.object({ url: z.string().max(500) }), req.body)
-    const profile = await youtubeProfile(channelUrl(input.url, 'youtube'))
-    const { description, thumbnail, ...publicInfo } = profile
-    let cover = null
-    let imageWarning = ''
-    if (thumbnail) {
-      try {
-        const image = await youtubeThumbnail(thumbnail)
-        const result = await media.insertOne({
-          owner: req.user._id,
-          mime: image.mime,
-          bytes: image.bytes,
-          purpose: 'listing-cover',
-          createdAt: date(),
-        })
-        cover = result.insertedId
-      } catch (error) {
-        if (!error.status) throw error
-        imageWarning = 'Channel details loaded, but the profile image could not be fetched. Upload a cover image manually.'
-      }
-    } else {
-      imageWarning =
-        'Channel details loaded, but YouTube did not provide a profile image. Upload a cover image manually.'
-    }
-    res.json({ ...publicInfo, ...(cover ? { cover } : {}), imageWarning })
+  router.post('/lookup', signedIn, profileLookupLimiter, async (req, res) => {
+    const input = json(
+      z.object({
+        url: z.string().max(500),
+        platform: platform.default('youtube'),
+      }),
+      req.body,
+    )
+    const url = channelUrl(input.url, input.platform)
+    const profile =
+      input.platform === 'youtube'
+        ? await youtubeProfile(url)
+        : await apifyProfile(input.platform, url)
+    const { description, bio, thumbnail, ...publicInfo } = profile
+    const liveBio = bio ?? description ?? ''
+    const image = await saveProfileThumbnail(
+      { thumbnail },
+      input.platform,
+      req.user._id,
+    )
+    res.json({
+      ...publicInfo,
+      bio: liveBio,
+      ...image,
+    })
   })
+  router.post(
+    '/my/listings/:id/verify-profile',
+    signedIn,
+    profileLookupLimiter,
+    async (req, res) => {
+      const input = json(z.object({ url: z.string().max(500) }), req.body)
+      const listing = await required(listings, {
+        _id: id(req.params.id),
+        owner: req.user._id,
+      })
+      if (
+        !['draft', 'rejected', 'hidden', 'live', 'pending'].includes(
+          listing.status,
+        )
+      )
+        throw bad('This listing cannot be verified in its current state.', 409)
+      const url = channelUrl(input.url, listing.platform)
+      const profile =
+        listing.platform === 'youtube'
+          ? await youtubeProfile(url)
+          : await apifyProfile(listing.platform, url)
+      const liveBio = profile.bio ?? profile.description ?? ''
+      const image = await saveProfileThumbnail(
+        profile,
+        listing.platform,
+        req.user._id,
+      )
+      res.json({
+        matchesProof: liveBio.includes(listing.proof),
+        bio: liveBio,
+        title: profile.title,
+        audience: profile.audience,
+        videos: profile.videos,
+        ...image,
+      })
+    },
+  )
   router.get('/my/listings', signedIn, async (req, res) => {
     const page = Math.max(1, Math.min(100000, cents(req.query.page, 1)))
     const filter = { owner: req.user._id }
@@ -676,84 +751,92 @@ export function marketRoutes(db, settings) {
     })
     res.status(201).json(await required(listings, { _id: result.insertedId }))
   })
-  router.put('/my/listings/:id', signedIn, async (req, res) => {
-    const input = json(assetFields, req.body)
-    const config = await settings()
-    const listing = await required(listings, {
-      _id: id(req.params.id),
-      owner: req.user._id,
-    })
-    if (
-      !['draft', 'rejected', 'hidden', 'live', 'pending'].includes(
-        listing.status,
-      )
-    )
-      throw bad('This listing cannot be edited in its current state.', 409)
-    if (
-      input.platform !== listing.platform ||
-      !config.enabledPlatforms.includes(input.platform)
-    )
-      throw bad('This platform is unavailable.')
-    if (!config.categories.includes(input.category))
-      throw bad('Select an available category.')
-    input.url = channelUrl(input.url, input.platform)
-    let verification = 'manual'
-    if (req.body.verifyYouTube === true && input.platform === 'youtube') {
-      try {
-        const data = await youtubeProfile(input.url)
-        if (data.description.includes(listing.proof)) {
-          input.url = data.url
-          input.audience = data.audience
-          input.views = data.views
-          input.videos = data.videos
-          verification = 'youtube_api'
-        }
-      } catch (error) {
-        if (![404, 502, 503].includes(error.status)) throw error
-      }
-    }
-    const claimKey = input.url.toLowerCase()
-    if (
-      await listings.findOne({
-        _id: { $ne: listing._id },
-        claimKey,
-        status: { $in: ['pending', 'live', 'reserved'] },
-      })
-    )
-      throw bad('This profile already has an active listing.', 409)
-    requireClean(input.description)
-    requireClean(input.title)
-    const uploads = [
-      ...new Set([...input.screenshots, ...(input.cover ? [input.cover] : [])]),
-    ]
-    if (
-      uploads.length &&
-      (await media.countDocuments({
-        _id: { $in: uploads.map(id) },
+  router.put(
+    '/my/listings/:id',
+    signedIn,
+    profileLookupLimiter,
+    async (req, res) => {
+      const input = json(assetFields, req.body)
+      const config = await settings()
+      const listing = await required(listings, {
+        _id: id(req.params.id),
         owner: req.user._id,
-        purpose: { $nin: ['identity', 'identity-upload'] },
-      })) !== uploads.length
-    )
-      throw bad('One or more attachments are unavailable.')
-    const next = await listings.findOneAndUpdate(
-      { _id: listing._id, status: listing.status },
-      {
-        $set: {
-          ...input,
-          cover: input.cover || null,
+      })
+      if (
+        !['draft', 'rejected', 'hidden', 'live', 'pending'].includes(
+          listing.status,
+        )
+      )
+        throw bad('This listing cannot be edited in its current state.', 409)
+      if (
+        input.platform !== listing.platform ||
+        !config.enabledPlatforms.includes(input.platform)
+      )
+        throw bad('This platform is unavailable.')
+      if (!config.categories.includes(input.category))
+        throw bad('Select an available category.')
+      input.url = channelUrl(input.url, input.platform)
+      const liveProfile =
+        input.platform === 'youtube'
+          ? await youtubeProfile(input.url)
+          : await apifyProfile(input.platform, input.url)
+      const liveBio = liveProfile.bio ?? liveProfile.description ?? ''
+      if (!liveBio.includes(listing.proof))
+        throw bad(
+          'The verification code was not found in the current public profile bio.',
+          409,
+        )
+      input.title = liveProfile.title.slice(0, 90)
+      input.audience = liveProfile.audience
+      input.videos = liveProfile.videos
+      const verification =
+        input.platform === 'youtube' ? 'youtube_api' : 'apify_api'
+      const claimKey = input.url.toLowerCase()
+      if (
+        await listings.findOne({
+          _id: { $ne: listing._id },
           claimKey,
-          status: 'pending',
-          verification,
-          verifiedAt: null,
-          updatedAt: date(),
-          reviewNote: '',
+          status: { $in: ['pending', 'live', 'reserved'] },
+        })
+      )
+        throw bad('This profile already has an active listing.', 409)
+      requireClean(input.description)
+      requireClean(input.title)
+      const uploads = [
+        ...new Set([
+          ...input.screenshots,
+          ...(input.cover ? [input.cover] : []),
+        ]),
+      ]
+      if (
+        uploads.length &&
+        (await media.countDocuments({
+          _id: { $in: uploads.map(id) },
+          owner: req.user._id,
+          purpose: { $nin: ['identity', 'identity-upload'] },
+        })) !== uploads.length
+      )
+        throw bad('One or more attachments are unavailable.')
+      const next = await listings.findOneAndUpdate(
+        { _id: listing._id, status: listing.status },
+        {
+          $set: {
+            ...input,
+            cover: input.cover || null,
+            claimKey,
+            status: 'pending',
+            verification,
+            verifiedAt: null,
+            updatedAt: date(),
+            reviewNote: '',
+          },
         },
-      },
-      { returnDocument: 'after' },
-    )
-    if (!next) throw bad('Listing changed. Reload and try again.', 409)
-    res.json(next)
-  })
+        { returnDocument: 'after' },
+      )
+      if (!next) throw bad('Listing changed. Reload and try again.', 409)
+      res.json(next)
+    },
+  )
   router.post('/my/listings/:id/hide', signedIn, async (req, res) => {
     const result = await listings.updateOne(
       {

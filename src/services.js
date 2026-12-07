@@ -19,6 +19,7 @@ export const isBep20Address = (value) =>
 export const kycReady = () =>
   Boolean(env.SUMSUB_APP_TOKEN && env.SUMSUB_SECRET && env.SUMSUB_LEVEL)
 export const youtubeReady = () => Boolean(env.YOUTUBE_API_KEY)
+export const apifyReady = () => Boolean(env.APIFY_API_TOKEN)
 export const binanceReady = () =>
   Boolean(
     !demo &&
@@ -130,7 +131,7 @@ export async function youtubeProfile(url) {
   const row = result?.items?.[0]
   if (!row) throw bad('No matching YouTube channel was found.', 404)
   return {
-    title: row.snippet.title,
+    title: row.snippet.title.slice(0, 90),
     url: 'https://www.youtube.com/channel/' + row.id,
     description: row.snippet.description,
     audience: Number(row.statistics.subscriberCount || 0),
@@ -183,6 +184,213 @@ export async function youtubeThumbnail(url) {
       bytes.subarray(0, 4).toString() === 'RIFF' &&
       bytes.subarray(8, 12).toString() === 'WEBP')
   if (!valid) throw bad('YouTube returned an invalid channel image.', 502)
+  return { bytes, mime }
+}
+const apifyActors = {
+  instagram: 'apify/instagram-profile-scraper',
+  tiktok: 'clockworks/tiktok-scraper',
+  facebook: 'apify/facebook-pages-scraper',
+}
+const imageHosts = [
+  'cdninstagram.com',
+  'fbcdn.net',
+  'tiktokcdn.com',
+  'tiktokcdn-eu.com',
+  'tiktokcdn-us.com',
+]
+function isImageHost(hostname) {
+  return imageHosts.some(
+    (host) => hostname === host || hostname.endsWith('.' + host),
+  )
+}
+function apifyInput(platform, url) {
+  if (platform === 'instagram')
+    return { usernames: [new URL(url).pathname.slice(1)] }
+  if (platform === 'tiktok')
+    return {
+      profiles: [url],
+      resultsPerPage: 1,
+      profileScrapeSections: ['videos'],
+      shouldDownloadAvatars: false,
+      shouldDownloadVideos: false,
+    }
+  return { startUrls: [{ url }], maxItems: 1 }
+}
+function matchingProfile(items, platform, url) {
+  const expected = new URL(url)
+  const username = expected.pathname.replace(/^\/@?/, '').toLowerCase()
+  return items.find((item) => {
+    if (platform === 'instagram')
+      return String(item.username || '').toLowerCase() === username
+    if (platform === 'tiktok') {
+      const author = item.authorMeta || item
+      return (
+        String(author.name || author.username || '').toLowerCase() === username
+      )
+    }
+    const profileUrl = item.facebookUrl || item.pageUrl || item.url
+    if (!profileUrl) return items.length === 1
+    try {
+      const actual = new URL(profileUrl)
+      const sameProfile =
+        actual.hostname.replace(/^(www\.|m\.)/, '') ===
+          expected.hostname.replace(/^(www\.|m\.)/, '') &&
+        actual.pathname.replace(/\/+$/, '').toLowerCase() ===
+          expected.pathname.replace(/\/+$/, '').toLowerCase()
+      return (
+        sameProfile &&
+        (expected.pathname !== '/profile.php' ||
+          actual.searchParams.get('id') === expected.searchParams.get('id'))
+      )
+    } catch {
+      return false
+    }
+  })
+}
+export async function apifyProfile(platform, url) {
+  if (!apifyReady())
+    throw bad(
+      'Live profile lookup is unavailable. Contact support to enable profile checks.',
+      503,
+    )
+  const actor = apifyActors[platform]
+  if (!actor) throw bad('Live profile lookup is unavailable.', 503)
+  const actorPath = actor.replace('/', '~')
+  let response
+  try {
+    response = await fetch(
+      'https://api.apify.com/v2/acts/' +
+        actorPath +
+        '/run-sync-get-dataset-items?clean=true&format=json&limit=1&timeout=60',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + env.APIFY_API_TOKEN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(apifyInput(platform, url)),
+        signal: AbortSignal.timeout(65000),
+      },
+    )
+  } catch (error) {
+    console.error('Apify profile request failed', platform, error.name)
+    throw bad('Live profile lookup failed. Please try again.', 502)
+  }
+  if (!response.ok) {
+    console.error(
+      'Apify profile request returned HTTP error',
+      platform,
+      response.status,
+    )
+    throw bad(
+      response.status === 401 || response.status === 403
+        ? 'Live profile lookup is not configured correctly. Contact support.'
+        : 'Live profile lookup failed. Please try again.',
+      response.status === 401 || response.status === 403 ? 503 : 502,
+    )
+  }
+  let items
+  try {
+    items = await response.json()
+  } catch (error) {
+    console.error('Apify returned invalid JSON', platform, error.name)
+    throw bad('Live profile lookup failed. Please try again.', 502)
+  }
+  if (!Array.isArray(items))
+    throw bad('Live profile lookup returned invalid data.', 502)
+  const item = matchingProfile(items, platform, url)
+  if (!item) throw bad('No matching public profile was found.', 404)
+  const author = platform === 'tiktok' ? item.authorMeta || item : item
+  const normalized = {
+    title:
+      (platform === 'instagram'
+        ? item.fullName
+        : platform === 'tiktok'
+          ? author.nickName || author.name
+          : item.title) || author.username || author.name || '',
+    audience: Number(
+      platform === 'instagram'
+        ? item.followersCount
+        : platform === 'tiktok'
+          ? author.fans
+          : item.followers,
+    ),
+    videos: Number(
+      platform === 'instagram'
+        ? item.postsCount
+        : platform === 'tiktok'
+          ? author.video
+          : 0,
+    ),
+    bio:
+      (platform === 'instagram'
+        ? item.biography
+        : platform === 'tiktok'
+          ? author.signature
+          : item.intro || item.about_me?.text) || '',
+    thumbnail:
+      (platform === 'instagram'
+        ? item.profilePicUrlHD || item.profilePicUrl
+        : platform === 'tiktok'
+          ? author.originalAvatarUrl || author.avatar
+          : item.profilePictureUrl) || null,
+  }
+  if (
+    typeof normalized.title !== 'string' ||
+    !normalized.title ||
+    !Number.isSafeInteger(normalized.audience) ||
+    normalized.audience < 0 ||
+    !Number.isSafeInteger(normalized.videos) ||
+    normalized.videos < 0 ||
+    typeof normalized.bio !== 'string'
+  )
+    throw bad('Live profile lookup returned incomplete data.', 502)
+  normalized.title = normalized.title.slice(0, 90)
+  return normalized
+}
+export async function socialThumbnail(url) {
+  let parsed
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw bad('Profile image URL is invalid.', 502)
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    parsed.port ||
+    !isImageHost(parsed.hostname)
+  )
+    throw bad('The profile image source is unsupported.', 502)
+  let response
+  try {
+    response = await fetch(parsed, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    })
+  } catch {
+    throw bad('Profile image could not be fetched.', 502)
+  }
+  if (!response.ok) throw bad('Profile image could not be fetched.', 502)
+  const contentType = response.headers.get('content-type')?.split(';')[0]
+  const mime = ['image/jpeg', 'image/png', 'image/webp'].includes(contentType)
+    ? contentType
+    : null
+  const contentLength = Number(response.headers.get('content-length') || 0)
+  if (!mime || contentLength > 2 * 1024 * 1024)
+    throw bad('The profile image is unsupported.', 502)
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (!bytes.length || bytes.length > 2 * 1024 * 1024)
+    throw bad('The profile image is too large.', 502)
+  const valid =
+    (mime === 'image/jpeg' && bytes.subarray(0, 3).toString('hex') === 'ffd8ff') ||
+    (mime === 'image/png' &&
+      bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') ||
+    (mime === 'image/webp' &&
+      bytes.subarray(0, 4).toString() === 'RIFF' &&
+      bytes.subarray(8, 12).toString() === 'WEBP')
+  if (!valid) throw bad('The profile image is invalid.', 502)
   return { bytes, mime }
 }
 export function sumsub(method, path, body = '') {

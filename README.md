@@ -25,6 +25,10 @@ variables or commit them:
 - `YOUTUBE_API_KEY`: a server-side Google API key with YouTube Data API v3
   enabled. Restrict it to that API and, where possible, to the backend's
   outbound IP addresses.
+- `APIFY_API_TOKEN`: a server-side Apify API token for public Instagram,
+  TikTok, and Facebook profile lookups. The listing platform selects the
+  corresponding Apify Actor. Profile lookups can incur charges on the Apify
+  account; review the Actors' current pricing and set usage limits in Apify.
 - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: credentials for a Google
   OAuth Web application. Configure the authorized redirect URI as
   `<API_ORIGIN>/api/auth/google/callback`.

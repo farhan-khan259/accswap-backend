@@ -15,7 +15,7 @@ import { bad, defaults, demo, env, origin } from './core.js'
 import { dealsRoutes, paymentAvailability } from './deals.js'
 import { deliveryRoutes, startDelivery } from './delivery.js'
 import { marketRoutes } from './market.js'
-import { kycReady, youtubeReady } from './services.js'
+import { apifyReady, kycReady, youtubeReady } from './services.js'
 import { seed } from './seed.js'
 
 const client = new MongoClient(
@@ -320,6 +320,7 @@ app.get('/api/site', async (_req, res) => {
     googleReady: googleReady(),
     kycReady: kycReady(),
     youtubeReady: youtubeReady(),
+    apifyReady: apifyReady(),
     methods: paymentAvailability(config),
   })
 })
