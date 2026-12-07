@@ -316,7 +316,7 @@ export function adminRoutes(
     const collection = db.collection(table)
     const [rows, total] = await Promise.all([
       collection
-        .find(filter, { projection: tables[table] })
+        .find(filter, { projection: table === 'deals' && req.user.role === 'admin' ? { ...tables.deals, facebookProfileLink: 1 } : tables[table] })
         .sort({ createdAt: -1, _id: 1 })
         .skip((page - 1) * 25)
         .limit(25)
