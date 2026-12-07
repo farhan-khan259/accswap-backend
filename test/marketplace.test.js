@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { once } from 'node:events'
 import express from 'express'
@@ -19,6 +20,7 @@ import {
 } from '../src/core.js'
 import {
   dealStartInput,
+  creditHeleketPayment,
   fundDeal,
   paymentAvailability,
   reviewManualDeposit,
@@ -31,6 +33,9 @@ import {
   isBitcoinAddress,
   isTrc20Address,
   youtubeThumbnail,
+  heleketOriginsReady,
+  heleketSignature,
+  verifyHeleketSignature,
 } from '../src/services.js'
 import { authRoutes } from '../src/auth.js'
 import { adminRoutes } from '../src/admin.js'
@@ -88,19 +93,147 @@ test('platform URLs are normalized and restricted to channel paths', () => {
   ])
     assert.throws(() => channelUrl(url, 'instagram'))
 })
-test('manual crypto deposit methods are enabled by default', () => {
-    assert.equal(defaults.enableBinance, true)
-    const methods = paymentAvailability(defaults)
-    if (!methods.demo)
-      assert.deepEqual(
-        Object.fromEntries(
-          ['usdt_bep20', 'usdt_trc20', 'bitcoin_btc'].map((method) => [
-            method,
-            methods[method],
-          ]),
-        ),
-        { usdt_bep20: true, usdt_trc20: true, bitcoin_btc: true },
-      )
+test('only Heleket is offered for live deposits', () => {
+  assert.equal(defaults.enableHeleket, true)
+  const methods = paymentAvailability({
+    ...defaults,
+    enableBinance: true,
+    enableCard: true,
+    enableHeleket: true,
+  })
+  assert.deepEqual(
+    Object.fromEntries(
+      ['usdt_bep20', 'usdt_trc20', 'bitcoin_btc', 'card'].map((method) => [
+        method,
+        methods[method],
+      ]),
+    ),
+    {
+      usdt_bep20: false,
+      usdt_trc20: false,
+      bitcoin_btc: false,
+      card: false,
+    },
+  )
+})
+test('local Heleket checkout requires a public HTTPS callback URL', () => {
+  assert.equal(
+    heleketOriginsReady(
+      'http://localhost:5173',
+      'https://tunnel.example/api',
+      'development',
+    ),
+    true,
+  )
+  assert.equal(
+    heleketOriginsReady(
+      'http://localhost:5173',
+      'http://localhost:3200',
+      'development',
+    ),
+    false,
+  )
+  assert.equal(
+    heleketOriginsReady(
+      'http://localhost:5173',
+      'https://tunnel.example/api',
+      'production',
+    ),
+    false,
+  )
+})
+test('Heleket signatures reject changed webhook fields', () => {
+  const notification = {
+    order_id: '0123456789abcdef01234567',
+    amount: '1.00',
+    currency: 'USD',
+    status: 'paid',
+    url: 'https://checkout.heleket.hk/invoice/123',
+  }
+  const signature = heleketSignature(notification, 'test-api-key')
+  const providerJson = JSON.stringify(notification).replace(/\//g, '\\/')
+  assert.equal(
+    signature,
+    createHash('md5')
+      .update(Buffer.from(providerJson).toString('base64') + 'test-api-key')
+      .digest('hex'),
+  )
+  assert.equal(signature.length, 32)
+  const originalKey = process.env.HELEKET_API_KEY
+  process.env.HELEKET_API_KEY = 'test-api-key'
+  try {
+    assert.equal(
+      verifyHeleketSignature({ ...notification, sign: signature }),
+      true,
+    )
+    assert.equal(
+      verifyHeleketSignature({
+        ...notification,
+        amount: '2.00',
+        sign: signature,
+      }),
+      false,
+    )
+    assert.equal(
+      verifyHeleketSignature({ ...notification, sign: 'invalid' }),
+      false,
+    )
+  } finally {
+    if (originalKey === undefined) delete process.env.HELEKET_API_KEY
+    else process.env.HELEKET_API_KEY = originalKey
+  }
+})
+test('Heleket payment credits the crypto balance once', async () => {
+  const payment = {
+    _id: new ObjectId(),
+    user: new ObjectId(),
+    method: 'heleket',
+    status: 'pending',
+    amount: 100,
+  }
+  const state = { payment: { ...payment }, balance: null, ledger: [] }
+  const db = {
+    collection(name) {
+      if (name === 'payments')
+        return {
+          updateOne: async (filter, update) => {
+            if (
+              String(filter._id) !== String(state.payment._id) ||
+              filter.method !== 'heleket' ||
+              !filter.status.$in.includes(state.payment.status)
+            )
+              return { modifiedCount: 0 }
+            Object.assign(state.payment, update.$set)
+            return { modifiedCount: 1 }
+          },
+        }
+      if (name === 'balances')
+        return {
+          updateOne: async (filter, update, options = {}) => {
+            if (!state.balance && options.upsert)
+              state.balance = { ...update.$setOnInsert, _id: filter._id }
+            for (const [field, amount] of Object.entries(update.$inc || {}))
+              state.balance[field] += amount
+            return { matchedCount: 1 }
+          },
+        }
+      return {
+        insertOne: async (row) => {
+          state.ledger.push(row)
+          return { insertedId: row._id }
+        },
+      }
+    },
+  }
+  const client = {
+    withSession: (callback) =>
+      callback({ withTransaction: (operation) => operation() }),
+  }
+  await creditHeleketPayment(db, client, payment)
+  await creditHeleketPayment(db, client, payment)
+  assert.equal(state.payment.status, 'paid')
+  assert.equal(state.balance.crypto, 100)
+  assert.equal(state.ledger.length, 1)
 })
 test('fees round in cents, enforce the minimum, and spend credits first', () => {
   assert.equal(fee(1200, defaults.fees, 'standard'), 100)

@@ -213,6 +213,7 @@ export const settingsSchema = z.object({
   enabledPlatforms: z.array(platform).min(1).max(4),
   enableBinance: z.boolean(),
   enableCard: z.boolean(),
+  enableHeleket: z.boolean(),
   pinPrice: money,
   resellerPrice: money,
   refundPolicy: text(4000),
@@ -249,6 +250,7 @@ export const defaults = {
   enabledPlatforms: ['youtube', 'facebook', 'tiktok', 'instagram'],
   enableBinance: true,
   enableCard: false,
+  enableHeleket: true,
   pinPrice: 500,
   resellerPrice: 600,
   refundPolicy:
@@ -281,7 +283,7 @@ export const defaults = {
     {
       question: 'What payment methods does AccSwap accept?',
       answer:
-        'Available methods depend on site configuration. Wallets can use service credits and, when enabled, manually reviewed USDT deposits on BSC (BEP20) or TRON (TRC20), and Bitcoin (BTC) deposits. Hosted card checkout is available only when a payment provider is configured. Check your wallet for the methods currently enabled; USDC and Apple Pay are not currently advertised as supported methods.',
+        'Wallet deposits use Heleket hosted crypto invoices when enabled. Funds are credited only after Heleket confirms the payment as paid. Other deposit methods are not currently available.',
     },
     {
       question: 'How do I verify an account before buying?',

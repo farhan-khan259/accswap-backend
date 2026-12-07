@@ -34,6 +34,23 @@ variables or commit them:
   URL-encoding each credential if it contains reserved characters. The backend
   requires STARTTLS for this connection. The sender address must also be
   authorized by the provider.
+- `HELEKET_MERCHANT_ID` and `HELEKET_API_KEY`: Heleket merchant credentials.
+  Keep both in the backend environment only. Heleket deposits are enabled by
+  default and can be disabled in admin payment settings. The connector uses the
+  current `api.heleket.hk` API host. Invoice callbacks are
+  received at `<API_ORIGIN>/api/integrations/heleket`; register this exact HTTPS
+  URL in Heleket. The callback signature, order ID, invoice ID, USD amount, and
+  currency are checked before a deposit is credited. Only the exact `paid`
+  status credits the user's crypto balance; pending, failed, and other statuses
+  do not.
+
+Heleket is the only live deposit method and checkout is hosted by the provider,
+denominated in USD, with a $1 minimum. A user can check out through the invoice,
+but the wallet is credited only after the signed provider callback is received.
+For local development, set `DEMO_MODE=false`, keep `APP_ORIGIN` on localhost,
+and set `API_ORIGIN` to a public HTTPS tunnel that forwards to the local API.
+Heleket needs to reach that callback URL; a plain localhost URL cannot receive
+provider notifications. Restart the backend after changing environment values.
 
 OAuth sign-in requires both Google credentials. Email verification requires
 working SMTP settings and a sender address; if email is intentionally not being

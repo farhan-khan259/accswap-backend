@@ -1,5 +1,5 @@
-import { createHmac } from 'node:crypto'
-import { bad, code, demo, env, origin } from './core.js'
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { bad, code, demo, env, origin, apiOrigin } from './core.js'
 
 export const manualCryptoMethods = [
   'usdt_bep20',
@@ -60,17 +60,53 @@ export const cardReady = () =>
       env.CARD_BRIDGE_SECRET &&
       origin.startsWith('https://'),
   )
-async function request(url, options) {
+export function heleketOriginsReady(appOrigin, callbackOrigin, nodeEnv) {
+  let appUrl, callbackUrl
   try {
-    const response = await fetch(url, {
+    appUrl = new URL(appOrigin)
+    callbackUrl = new URL(callbackOrigin)
+  } catch {
+    return false
+  }
+  const localDevelopment =
+    nodeEnv !== 'production' &&
+    appUrl.protocol === 'http:' &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(appUrl.hostname)
+  return (
+    callbackUrl.protocol === 'https:' &&
+    !callbackUrl.username &&
+    !callbackUrl.password &&
+    (appUrl.protocol === 'https:' || localDevelopment)
+  )
+}
+export const heleketReady = () =>
+  Boolean(
+    !demo &&
+      env.HELEKET_MERCHANT_ID &&
+      env.HELEKET_API_KEY &&
+      heleketOriginsReady(origin, apiOrigin, env.NODE_ENV),
+  )
+async function request(url, options) {
+  const hostname = new URL(url).hostname
+  let response
+  try {
+    response = await fetch(url, {
       ...options,
       signal: AbortSignal.timeout(10000),
     })
-    if (response.status === 404) return null
-    if (!response.ok) throw new Error('Upstream status ' + response.status)
+  } catch (error) {
+    console.error('Provider request failed', hostname, error.name)
+    throw bad('The service is temporarily unavailable. Please try again.', 502)
+  }
+  if (response.status === 404) return null
+  if (!response.ok) {
+    console.error('Provider request returned HTTP error', hostname, response.status)
+    throw bad('The service is temporarily unavailable. Please try again.', 502)
+  }
+  try {
     return await response.json()
   } catch (error) {
-    console.error('Provider request failed', new URL(url).hostname, error.name)
+    console.error('Provider returned invalid JSON', hostname, error.name)
     throw bad('The service is temporarily unavailable. Please try again.', 502)
   }
 }
@@ -191,6 +227,35 @@ export async function binance(path, payload) {
     throw bad('Binance Pay could not process the request.', 502)
   return result.data
 }
+const heleketJson = (payload) => JSON.stringify(payload).replace(/\//g, '\\/')
+export function heleketSignature(payload, apiKey = env.HELEKET_API_KEY || '') {
+  const encoded = Buffer.from(heleketJson(payload)).toString('base64')
+  return createHash('md5').update(encoded + apiKey).digest('hex')
+}
+export function verifyHeleketSignature(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+    return false
+  const { sign, ...data } = payload
+  if (typeof sign !== 'string' || !/^[a-f\d]{32}$/i.test(sign)) return false
+  const expected = Buffer.from(heleketSignature(data), 'hex')
+  const actual = Buffer.from(sign, 'hex')
+  return expected.length === actual.length && timingSafeEqual(expected, actual)
+}
+async function heleket(payload) {
+  const body = heleketJson(payload)
+  const response = await request('https://api.heleket.hk/v1/payment', {
+    method: 'POST',
+    body,
+    headers: {
+      'Content-Type': 'application/json',
+      merchant: env.HELEKET_MERCHANT_ID,
+      sign: heleketSignature(payload),
+    },
+  })
+  if (Number(response?.state) !== 0 || !response?.result)
+    throw bad('Heleket could not create the payment invoice.', 502)
+  return response.result
+}
 function safeCheckout(value) {
   try {
     const url = new URL(value)
@@ -212,6 +277,27 @@ function card(path, payload) {
 export async function createCheckout(payment) {
   const trade = String(payment._id)
   const returnUrl = origin + '/app/wallet?payment=' + trade
+  if (payment.method === 'heleket') {
+    if (!heleketReady())
+      throw bad('Heleket payments are awaiting provider configuration.', 503)
+    const invoice = await heleket({
+      amount: (payment.amount / 100).toFixed(2),
+      currency: 'USD',
+      order_id: trade,
+      url_return: returnUrl,
+      url_callback: apiOrigin + '/api/integrations/heleket',
+    })
+    if (
+      invoice.order_id !== trade ||
+      typeof invoice.uuid !== 'string' ||
+      !invoice.uuid
+    )
+      throw bad('Heleket returned an invalid payment invoice.', 502)
+    return {
+      checkoutUrl: safeCheckout(invoice.url),
+      heleketUuid: invoice.uuid,
+    }
+  }
   if (payment.method === 'card') {
     const checkout = await card('/checkout', {
       reference: trade,

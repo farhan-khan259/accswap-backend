@@ -26,12 +26,11 @@ import {
   cardReady,
   checkCheckout,
   createCheckout,
+  heleketReady,
   isManualCryptoMethod,
-  manualCryptoReady,
-  manualCryptoAddresses,
   manualCryptoLabel,
   manualCryptoMethods,
-  trc20Address,
+  verifyHeleketSignature,
 } from './services.js'
 import { notify } from './market.js'
 
@@ -82,16 +81,13 @@ export function fundDeal(wallet, feeAmount, listingPrice = 0) {
   return funded
 }
 export function paymentAvailability(config) {
-  const addresses = manualCryptoAddresses()
   return {
     binance: false,
     ...Object.fromEntries(
-      manualCryptoMethods.map((method) => [
-        method,
-        config.enableBinance && manualCryptoReady() && Boolean(addresses[method]),
-      ]),
+      manualCryptoMethods.map((method) => [method, false]),
     ),
-    card: config.enableCard && cardReady(),
+    card: false,
+    heleket: config.enableHeleket && heleketReady(),
     demo,
   }
 }
@@ -293,6 +289,7 @@ export async function reconcilePayment(db, client, payment) {
   if (payment.status !== 'pending') throw bad('Payment was not started.', 409)
   if (isManualCryptoMethod(payment.method))
     throw bad('This deposit is awaiting manual admin review.', 409)
+  if (payment.method === 'heleket') return { status: 'pending' }
   if (
     (payment.method === 'demo' && !demo) ||
     (payment.method === 'binance' && !binanceReady()) ||
@@ -323,6 +320,34 @@ export async function reconcilePayment(db, client, payment) {
     )
   })
   return { status: 'paid' }
+}
+export async function creditHeleketPayment(db, client, payment) {
+  if (payment.status === 'paid') return
+  if (
+    payment.method !== 'heleket' ||
+    !['draft', 'pending'].includes(payment.status)
+  )
+    throw bad('This payment is no longer awaiting confirmation.', 409)
+  await transact(client, async (session) => {
+    const changed = await db.collection('payments').updateOne(
+      {
+        _id: payment._id,
+        method: 'heleket',
+        status: { $in: ['draft', 'pending'] },
+      },
+      { $set: { status: 'paid', paidAt: date() } },
+      { session },
+    )
+    if (!changed.modifiedCount) return
+    await ledger(
+      db,
+      payment.user,
+      { crypto: payment.amount },
+      'deposit',
+      payment._id,
+      session,
+    )
+  })
 }
 export async function reviewManualDeposit(
   db,
@@ -730,9 +755,6 @@ export function dealsRoutes(db, client, settings, getThread) {
         spending: totals?.spending || 0,
       },
       methods: paymentAvailability(config),
-      depositAddresses: config.enableBinance ? manualCryptoAddresses() : {},
-      depositAddress:
-        config.enableBinance && manualCryptoReady() ? trc20Address() : '',
     })
   })
   router.post('/wallet/topups', async (req, res) => {
@@ -742,10 +764,11 @@ export function dealsRoutes(db, client, settings, getThread) {
           'usdt_bep20',
           'usdt_trc20',
           'bitcoin_btc',
+          'heleket',
           'card',
           'demo',
         ]),
-        amount: money.min(200),
+        amount: money,
         proof: z.string().regex(/^[a-f\d]{24}$/i).optional(),
       }),
       req.body,
@@ -753,6 +776,8 @@ export function dealsRoutes(db, client, settings, getThread) {
     const available = paymentAvailability(await settings())
     if (!available[input.method])
       throw bad('This payment method is currently unavailable.', 503)
+    if (input.method !== 'heleket' && input.amount < 200)
+      throw bad('The minimum deposit for this payment method is $2.00.')
     if (isManualCryptoMethod(input.method) && !input.proof)
       throw bad('Upload a screenshot of your crypto payment.')
     if (!isManualCryptoMethod(input.method) && input.proof)
@@ -809,10 +834,46 @@ export function dealsRoutes(db, client, settings, getThread) {
     const checkout =
       input.method === 'demo' ? {} : await createCheckout(payment)
     await payments.updateOne(
-      { _id: payment._id },
+      { _id: payment._id, status: 'draft' },
       { $set: { ...checkout, status: 'pending' } },
     )
-    res.status(201).json({ ...payment, ...checkout, status: 'pending' })
+    const savedPayment = await payments.findOne({ _id: payment._id })
+    res.status(201).json(savedPayment)
+  })
+  router.post('/integrations/heleket', async (req, res) => {
+    if (!heleketReady() || !verifyHeleketSignature(req.body))
+      return res.status(401).json({ error: 'Invalid payment notification.' })
+    const notification = req.body
+    if (notification.status !== 'paid') return res.json({ ok: true })
+    if (
+      typeof notification.order_id !== 'string' ||
+      !/^[a-f\d]{24}$/i.test(notification.order_id)
+    )
+      return res.status(400).json({ error: 'Invalid payment notification.' })
+    const payment = await payments.findOne({
+      _id: id(notification.order_id),
+      method: 'heleket',
+    })
+    if (!payment)
+      return res.status(404).json({ error: 'Payment order not found.' })
+    const cents = (value) => {
+      if (
+        (typeof value !== 'string' && typeof value !== 'number') ||
+        !/^\d+(?:\.\d{1,2})?$/.test(String(value))
+      )
+        return null
+      const [whole, fraction = ''] = String(value).split('.')
+      const amount = Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
+      return Number.isSafeInteger(amount) ? amount : null
+    }
+    if (
+      notification.uuid !== payment.heleketUuid ||
+      notification.currency !== 'USD' ||
+      cents(notification.amount) !== payment.amount
+    )
+      return res.status(400).json({ error: 'Payment details do not match.' })
+    await creditHeleketPayment(db, client, payment)
+    res.json({ ok: true })
   })
   router.get('/wallet/topups/:id', async (req, res) => {
     const payment = await required(payments, {

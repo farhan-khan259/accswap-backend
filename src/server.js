@@ -116,6 +116,11 @@ const normalizeEnabledPlatforms = (platforms) => [
 ]
 const storedSiteSettings = await db.collection('settings').findOne({ _id: 'site' })
 if (storedSiteSettings) {
+  if (storedSiteSettings.heleketEnabledVersion !== 1)
+    await db.collection('settings').updateOne(
+      { _id: 'site' },
+      { $set: { enableHeleket: true, heleketEnabledVersion: 1 } },
+    )
   if (storedSiteSettings.manualCryptoVersion !== 1)
     await db.collection('settings').updateOne(
       { _id: 'site' },
@@ -182,7 +187,7 @@ if (storedSiteSettings?.feePricingVersion !== 1) {
     { $set: { fees, feePricingVersion: 1 } },
   )
 }
-if (storedSiteSettings && storedSiteSettings.faqContentVersion !== 1) {
+if (storedSiteSettings && storedSiteSettings.faqContentVersion !== 2) {
   const previousFaqs = [
     {
       question: 'How do I buy a creator account?',
@@ -201,6 +206,12 @@ if (storedSiteSettings && storedSiteSettings.faqContentVersion !== 1) {
     },
   ]
   const savedFaqs = storedSiteSettings.faqs || []
+  const paymentQuestion = 'What payment methods does AccSwap accept?'
+  const previousPaymentAnswer =
+    'Available methods depend on site configuration. Wallets can use service credits and, when enabled, manually reviewed USDT deposits on BSC (BEP20) or TRON (TRC20), and Bitcoin (BTC) deposits. Hosted card checkout is available only when a payment provider is configured. Check your wallet for the methods currently enabled; USDC and Apple Pay are not currently advertised as supported methods.'
+  const currentPaymentAnswer = defaults.faqs.find(
+    (faq) => faq.question === paymentQuestion,
+  ).answer
   const isDefaultFaqs =
     savedFaqs.length === previousFaqs.length &&
     savedFaqs.every(
@@ -208,8 +219,20 @@ if (storedSiteSettings && storedSiteSettings.faqContentVersion !== 1) {
         faq.question === previousFaqs[index].question &&
         faq.answer === previousFaqs[index].answer,
     )
-  const faqSettings = { faqContentVersion: 1 }
+  const faqSettings = { faqContentVersion: 2 }
   if (!savedFaqs.length || isDefaultFaqs) faqSettings.faqs = defaults.faqs
+  else if (
+    savedFaqs.some(
+      (faq) =>
+        faq.question === paymentQuestion &&
+        faq.answer === previousPaymentAnswer,
+    )
+  )
+    faqSettings.faqs = savedFaqs.map((faq) =>
+      faq.question === paymentQuestion && faq.answer === previousPaymentAnswer
+        ? { ...faq, answer: currentPaymentAnswer }
+        : faq,
+    )
   await db
     .collection('settings')
     .updateOne({ _id: 'site' }, { $set: faqSettings })
@@ -225,6 +248,7 @@ const settings = async () => {
   delete fields.feePricingVersion
   delete fields.faqContentVersion
   delete fields.manualCryptoVersion
+  delete fields.heleketEnabledVersion
   return {
     ...defaults,
     ...fields,

@@ -29,6 +29,10 @@ services:
         sync: false
       - key: YOUTUBE_API_KEY
         sync: false
+      - key: HELEKET_MERCHANT_ID
+        sync: false
+      - key: HELEKET_API_KEY
+        sync: false
       - key: SMTP_URL
         sync: false
       - key: MAIL_FROM
