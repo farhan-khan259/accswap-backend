@@ -48,11 +48,18 @@ export function chatRoutes(db, client, settings) {
   }
   router.use('/chat', signedIn)
   router.get('/chat', async (req, res) => {
-    const rows = await threads
+    const recent = await threads
       .find({ members: req.user._id })
       .sort({ updatedAt: -1 })
       .limit(100)
       .toArray()
+    const support = await threads.findOne(
+      { members: req.user._id, kind: 'support' },
+      { sort: { updatedAt: -1 } },
+    )
+    const rows = support
+      ? [support, ...recent.filter((row) => !same(row._id, support._id))]
+      : recent
     const members = await users
       .find({ _id: { $in: rows.flatMap((row) => row.members) } })
       .toArray()
