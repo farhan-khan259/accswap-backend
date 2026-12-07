@@ -138,7 +138,11 @@ export function chatRoutes(db, client, settings) {
         { _id: thread._id },
         { $max: { ['seen.' + req.user._id]: rows[0]?.createdAt || date() } },
       )
-    res.json(rows.reverse())
+    res.json(rows.reverse().map((row) =>
+      thread.kind === 'support' && same(row.sender, thread.source)
+        ? { ...row, staff: true }
+        : row,
+    ))
   })
   router.get('/chat/:id/events', async (req, res) => {
     const thread = await threadFor(req.params.id, req.user._id)
@@ -240,7 +244,9 @@ export function chatRoutes(db, client, settings) {
         owner: req.user._id,
         purpose: { $nin: ['identity', 'identity-upload'] },
       })
-    res.status(201).json(await sendMessage(thread, req.user._id, input))
+    const staff = thread.kind === 'support' &&
+      same(thread.source, req.user._id) && req.user.role === 'admin'
+    res.status(201).json(await sendMessage(thread, req.user._id, input, staff))
   })
   return { router, getThread, sendDealMessage, sendSupportMessage }
 }
