@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { bad, env, origin } from './core.js'
 
 const logoPath = fileURLToPath(
-  new URL('../../frontend/public/images/accswapnewlogo.jpeg', import.meta.url),
+  new URL('../../frontend/public/images/accswap-icon.png', import.meta.url),
 )
 
 export function smtpTransportOptions(config) {
@@ -185,10 +185,10 @@ export async function sendEmail(options) {
       html,
       attachments: [
         {
-          filename: 'accswapnewlogo.jpeg',
+          filename: 'accswap-icon.png',
           path: logoPath,
           cid: 'accswap-logo',
-          contentType: 'image/jpeg',
+          contentType: 'image/png',
         },
       ],
     })
