@@ -210,7 +210,7 @@ export async function createChangeNowCheckout(payment, selectedNetwork) {
   }
   const pairs = await changeNowRequest(
     changeNowQuery('exchange/available-pairs', pair),
-    { headers: { 'x-api-key': env.CHANGENOW_API_KEY } },
+    { headers: { 'x-changenow-api-key': env.CHANGENOW_API_KEY } },
   )
   if (
     !Array.isArray(pairs) ||

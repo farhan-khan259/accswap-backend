@@ -480,7 +480,7 @@ test('ChangeNOW uses only a supported fixed-rate quote and charges 2%', async ()
     assert.equal(checkout.network, 'TRC20')
     assert.equal(requests.length, 4)
     assert.equal(
-      requests[0].options.headers['x-api-key'],
+      requests[0].options.headers['x-changenow-api-key'],
       'test-changenow-key',
     )
     assert.equal(
