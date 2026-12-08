@@ -20,6 +20,7 @@ import { listingNotice, notify } from './market.js'
 import {
   finishPayout,
   reconcilePayment,
+  reviewChangeNowDeposit,
   reviewManualDeposit,
   resolveDeal,
   transact,
@@ -76,9 +77,28 @@ const tables = {
     status: 1,
     createdAt: 1,
     network: 1,
+    asset: 1,
     proof: 1,
     reviewNote: 1,
     reviewedAt: 1,
+    reviewedBy: 1,
+    changeNowId: 1,
+    changeNowPayinAddress: 1,
+    changeNowPayoutAddress: 1,
+    changeNowPayinAmount: 1,
+    changeNowExpectedToAmount: 1,
+    changeNowValidUntil: 1,
+    changeNowFee: 1,
+    changeNowFromCurrency: 1,
+    changeNowFromNetwork: 1,
+    changeNowToCurrency: 1,
+    changeNowToNetwork: 1,
+    changeNowProviderStatus: 1,
+    changeNowReceivedAmount: 1,
+    changeNowReceivedToAmount: 1,
+    changeNowPayinHash: 1,
+    changeNowPayoutHash: 1,
+    creditedAmount: 1,
   },
   payouts: {
     user: 1,
@@ -700,6 +720,31 @@ export function adminRoutes(
     const payments = db.collection('payments')
     const paymentId = id(req.params.id)
     const payment = await required(payments, { _id: paymentId })
+    if (payment.method === 'changenow' && payment.status === 'review') {
+      const input = json(
+        z.object({
+          action: z.enum(['approve', 'reject']),
+          note: z.string().trim().max(650).default(''),
+          amount: z.number().int().min(1).optional(),
+        }),
+        req.body,
+      )
+      if (input.note.length < 5)
+        throw bad('Add a review note before resolving this deposit.')
+      requireClean(input.note)
+      res.json(
+        await reviewChangeNowDeposit(
+          db,
+          client,
+          paymentId,
+          input.action,
+          input.note,
+          req.user._id,
+          input.amount,
+        ),
+      )
+      return
+    }
     if (isManualCryptoMethod(payment.method)) {
       const input = json(
         z.object({

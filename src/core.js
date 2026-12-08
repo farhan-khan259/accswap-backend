@@ -214,6 +214,7 @@ export const settingsSchema = z.object({
   enableBinance: z.boolean(),
   enableCard: z.boolean(),
   enableHeleket: z.boolean(),
+  enableChangeNow: z.boolean(),
   pinPrice: money,
   resellerPrice: money,
   refundPolicy: text(4000),
@@ -251,6 +252,7 @@ export const defaults = {
   enableBinance: true,
   enableCard: false,
   enableHeleket: true,
+  enableChangeNow: true,
   pinPrice: 500,
   resellerPrice: 600,
   refundPolicy:
@@ -283,7 +285,7 @@ export const defaults = {
     {
       question: 'What payment methods does AccSwap accept?',
       answer:
-        'Wallet deposits use Heleket hosted crypto invoices when enabled. Funds are credited only after Heleket confirms the payment as paid. Other deposit methods are not currently available.',
+        'Wallet deposits use Heleket hosted crypto invoices and ChangeNOW Crypto Pay when each provider is configured and enabled. Heleket credits after a signed paid callback; ChangeNOW supports BTC, USDT TRC20, and USDT ERC20 with a 2% fee and credits after the completed payment is verified.',
     },
     {
       question: 'How do I verify an account before buying?',

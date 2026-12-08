@@ -1,20 +1,77 @@
 import nodemailer from 'nodemailer'
 import { fileURLToPath } from 'node:url'
-import { env, origin } from './core.js'
+import { bad, env, origin } from './core.js'
 
 const logoPath = fileURLToPath(
   new URL('../../frontend/public/images/accswapnewlogo.jpeg', import.meta.url),
 )
 
+export function smtpTransportOptions(config) {
+  const host =
+    typeof config.SMTP_HOST === 'string' ? config.SMTP_HOST.trim() : ''
+  const port = Number(config.SMTP_PORT || 587)
+  const user =
+    typeof config.SMTP_USER === 'string' ? config.SMTP_USER.trim() : ''
+  const pass = typeof config.SMTP_PASS === 'string' ? config.SMTP_PASS : ''
+  if (
+    !host ||
+    !user ||
+    !pass ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535
+  )
+    return null
+  const secure = config.SMTP_SECURE === 'true'
+  return {
+    host,
+    port,
+    secure,
+    auth: { user, pass },
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
+    requireTLS: !secure,
+  }
+}
+
+const transportOptions = smtpTransportOptions(env)
+let smtpUrl = ''
+if (env.SMTP_URL) {
+  try {
+    const parsed = new URL(env.SMTP_URL)
+    if (['smtp:', 'smtps:'].includes(parsed.protocol) && parsed.hostname)
+      smtpUrl = env.SMTP_URL
+  } catch {
+    // Report an invalid URL without exposing credentials.
+  }
+}
 export const mail =
-  env.SMTP_URL && env.MAIL_FROM
-    ? nodemailer.createTransport(env.SMTP_URL, {
-        connectionTimeout: 8000,
-        greetingTimeout: 8000,
-        socketTimeout: 10000,
-        requireTLS: true,
-      })
+  env.MAIL_FROM && (smtpUrl || transportOptions)
+    ? smtpUrl
+      ? nodemailer.createTransport(smtpUrl, {
+          connectionTimeout: 8000,
+          greetingTimeout: 8000,
+          socketTimeout: 10000,
+          requireTLS: true,
+        })
+      : nodemailer.createTransport(transportOptions)
     : null
+const smtpSettingsPresent = Boolean(
+  env.SMTP_URL ||
+    env.SMTP_HOST ||
+    env.SMTP_USER ||
+    env.SMTP_PASS ||
+    env.MAIL_FROM,
+)
+if (env.SMTP_URL && !smtpUrl)
+  console.error(
+    'Invalid SMTP_URL. Use a complete smtp:// or smtps:// URL.',
+  )
+if (smtpSettingsPresent && !mail)
+  console.error(
+    'SMTP configuration is incomplete. Email delivery is disabled until SMTP_HOST, SMTP_USER, SMTP_PASS, and MAIL_FROM are set.',
+  )
 
 const escapeHtml = (value) =>
   String(value).replace(/[&<>"']/g, (character) => {
@@ -115,23 +172,34 @@ export function renderEmail({
   return { html, text }
 }
 
-export function sendEmail(options) {
+export async function sendEmail(options) {
   if (!mail || !env.MAIL_FROM)
-    throw new Error('Email delivery is unavailable.')
+    throw bad('Email delivery is unavailable.', 503)
   const { html, text } = renderEmail(options)
-  return mail.sendMail({
-    from: env.MAIL_FROM,
-    to: options.to,
-    subject: options.subject,
-    text,
-    html,
-    attachments: [
-      {
-        filename: 'accswapnewlogo.jpeg',
-        path: logoPath,
-        cid: 'accswap-logo',
-        contentType: 'image/jpeg',
-      },
-    ],
-  })
+  try {
+    return await mail.sendMail({
+      from: env.MAIL_FROM,
+      to: options.to,
+      subject: options.subject,
+      text,
+      html,
+      attachments: [
+        {
+          filename: 'accswapnewlogo.jpeg',
+          path: logoPath,
+          cid: 'accswap-logo',
+          contentType: 'image/jpeg',
+        },
+      ],
+    })
+  } catch (error) {
+    console.error('Email delivery failed', {
+      code: typeof error?.code === 'string' ? error.code : 'SMTP_ERROR',
+      responseCode: Number.isInteger(error?.responseCode)
+        ? error.responseCode
+        : undefined,
+      command: typeof error?.command === 'string' ? error.command : undefined,
+    })
+    throw bad('Email delivery failed. Check SMTP configuration and try again.', 503)
+  }
 }

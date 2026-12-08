@@ -5,9 +5,14 @@ Express API for Accswap, backed by MongoDB.
 ## Deploy on Render
 
 Create a Render Blueprint from this repository and use the included `render.yaml`.
-Set the prompted secret values in Render; never commit `.env`.
+Set the prompted values in Render; never commit `.env`. Use your real public
+admin email (not a `localhost` address) and a unique password. Generate
+`DEAL_CREDENTIALS_KEY` with `openssl rand -hex 32`; keep it stable and back it
+up securely because changing it makes existing encrypted deal submissions
+unreadable.
 
-After Render creates the service, set `API_ORIGIN` to its HTTPS URL, then add
+After Render creates the service, set `API_ORIGIN` to the backend's public HTTPS
+URL and update `APP_ORIGIN` to the frontend's public HTTPS URL, then add
 `<API_ORIGIN>/api/auth/google/callback` as an authorized redirect URI for the
 Google OAuth Web client. Set the frontend's `VITE_API_URL` to the same backend
 URL and redeploy the frontend.
@@ -39,15 +44,16 @@ variables or commit them:
 - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: credentials for a Google
   OAuth Web application. Configure the authorized redirect URI as
   `<API_ORIGIN>/api/auth/google/callback`.
-- `SMTP_URL` and `MAIL_FROM`: SMTP connection URL and a sender address verified
-  with the mail provider. For Brevo, use its SMTP relay host and port 587 with
-  `smtp://`; provide the Brevo SMTP login and SMTP key as the URL credentials,
-  URL-encoding each credential if it contains reserved characters. The backend
-  requires STARTTLS for this connection. The sender address must also be
-  authorized by the provider. Account verification, password recovery, and
-  opted-in email notifications share a branded HTML and plain-text template.
-  The logo is embedded in each email, so recipients do not need access to the
-  frontend to load it.
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`, and
+  `MAIL_FROM`: Brevo SMTP settings. Use `smtp-relay.brevo.com`, port `587`,
+  your Brevo SMTP login, and a newly generated Brevo SMTP key (not an API key
+  or account password). Keep `SMTP_SECURE=false` for STARTTLS on port 587.
+  `MAIL_FROM` must be a sender address verified with the provider. The backend
+  uses the same Nodemailer transport for account verification, password
+  recovery, and opted-in email notifications; all retain the branded HTML and
+  plain-text template with the embedded logo. Run
+  `npm run verify:email -w backend` to check SMTP connectivity and
+  authentication without sending an email.
 - `HELEKET_MERCHANT_ID` and `HELEKET_API_KEY`: Heleket merchant credentials.
   Keep both in the backend environment only. Heleket deposits are enabled by
   default and can be disabled in admin payment settings. The connector uses the
@@ -57,10 +63,23 @@ variables or commit them:
   currency are checked before a deposit is credited. Only the exact `paid`
   status credits the user's crypto balance; pending, failed, and other statuses
   do not.
+- `CHANGENOW_API_KEY`: ChangeNOW partner API key (use a private key with
+  transaction-status access). Keep it in the backend environment only.
+- `CHANGENOW_PAYOUT_ADDRESS`: the platform's USDT-on-BSC receiving address.
+  ChangeNOW Crypto Pay is an independent payment option, enabled by default and
+  controllable in admin payment settings. It accepts BTC, USDT TRC20, and USDT ERC20 input,
+  uses a fixed-rate quote to convert to USDT on BSC, and requires the provider's
+  fixed-rate endpoints to be enabled for the partner account. It has a $1
+  minimum wallet credit and adds a 2% platform fee to the amount payable.
+  The published exchange API documents status polling, not a payment webhook;
+  the payment page polls every 15 seconds while open. The wallet is credited
+  only for a finished transaction whose order, network, and exact amounts match
+  the quote. Any mismatch is held for admin review.
 
-Heleket is the only live deposit method and checkout is hosted by the provider,
-denominated in USD, with a $1 minimum. A user can check out through the invoice,
-but the wallet is credited only after the signed provider callback is received.
+Heleket remains unchanged: its checkout is hosted by the provider, denominated
+in USD, with a $1 minimum; the wallet is credited only after the signed provider
+callback is received. ChangeNOW status polling is separate from Heleket's
+callback flow and credentials.
 For local development, set `DEMO_MODE=false`, keep `APP_ORIGIN` on localhost,
 and set `API_ORIGIN` to a public HTTPS tunnel that forwards to the local API.
 Heleket needs to reach that callback URL; a plain localhost URL cannot receive

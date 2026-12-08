@@ -87,6 +87,17 @@ export const heleketReady = () =>
       env.HELEKET_API_KEY &&
       heleketOriginsReady(origin, apiOrigin, env.NODE_ENV),
   )
+export const changeNowNetworks = {
+  TRC20: { currency: 'usdt', network: 'trx', asset: 'USDT' },
+  ERC20: { currency: 'usdt', network: 'eth', asset: 'USDT' },
+  BTC: { currency: 'btc', network: 'btc', asset: 'BTC' },
+}
+const changeNowApiReady = () => Boolean(!demo && env.CHANGENOW_API_KEY)
+export const changeNowReady = () =>
+  Boolean(
+    changeNowApiReady() &&
+      isBep20Address(env.CHANGENOW_PAYOUT_ADDRESS || ''),
+  )
 async function request(url, options) {
   const hostname = new URL(url).hostname
   let response
@@ -101,7 +112,29 @@ async function request(url, options) {
   }
   if (response.status === 404) return null
   if (!response.ok) {
-    console.error('Provider request returned HTTP error', hostname, response.status)
+    let detail
+    try {
+      const body = await response.json()
+      const message =
+        typeof body?.message === 'string'
+          ? body.message
+          : typeof body?.error === 'string'
+            ? body.error
+            : ''
+      detail = [env.HELEKET_API_KEY, env.HELEKET_MERCHANT_ID]
+        .filter(Boolean)
+        .reduce((text, secret) => text.replaceAll(secret, '[redacted]'), message)
+        .replace(/[\r\n\t]/g, ' ')
+        .slice(0, 200)
+    } catch {
+      detail = ''
+    }
+    console.error(
+      'Provider request returned HTTP error',
+      hostname,
+      response.status,
+      detail,
+    )
     throw bad('The service is temporarily unavailable. Please try again.', 502)
   }
   try {
@@ -110,6 +143,233 @@ async function request(url, options) {
     console.error('Provider returned invalid JSON', hostname, error.name)
     throw bad('The service is temporarily unavailable. Please try again.', 502)
   }
+}
+async function changeNowRequest(url, options) {
+  let response
+  try {
+    response = await fetch(url, {
+      ...options,
+      signal: AbortSignal.timeout(10000),
+    })
+  } catch (error) {
+    console.error('ChangeNOW request failed', error.name)
+    throw bad('ChangeNOW is temporarily unavailable. Please try again.', 502)
+  }
+  if (response.status === 404) return null
+  if (!response.ok) {
+    console.error('ChangeNOW request returned HTTP error', response.status)
+    if ([401, 403].includes(response.status))
+      throw bad(
+        'ChangeNOW fixed-rate access is unavailable. Verify the partner API key and enable the required endpoints.',
+        503,
+      )
+    if (response.status === 400)
+      throw bad(
+        'ChangeNOW rejected this fixed-rate network or amount. Choose another supported option.',
+        503,
+      )
+    throw bad('ChangeNOW is temporarily unavailable. Please try again.', 502)
+  }
+  try {
+    return await response.json()
+  } catch (error) {
+    console.error('ChangeNOW returned invalid JSON', error.name)
+    throw bad('ChangeNOW returned an invalid response. Please try again.', 502)
+  }
+}
+const changeNowAmount = (value) => {
+  if (
+    (typeof value !== 'string' && typeof value !== 'number') ||
+    !/^\d+(?:\.\d{1,18})?$/.test(String(value))
+  )
+    return ''
+  const amount = String(value).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
+  return Number(amount) > 0 ? amount : ''
+}
+const changeNowAmountsEqual = (left, right) => {
+  const a = changeNowAmount(left)
+  const b = changeNowAmount(right)
+  return Boolean(a && b && a === b)
+}
+const changeNowQuery = (path, params) =>
+  'https://api.changenow.io/v2/' + path + '?' + new URLSearchParams(params)
+export const changeNowFeeCents = (amount) => Math.round((amount * 2) / 100)
+export async function createChangeNowCheckout(payment, selectedNetwork) {
+  if (!changeNowReady())
+    throw bad('ChangeNOW Crypto Pay is awaiting backend configuration.', 503)
+  const network = changeNowNetworks[selectedNetwork]
+  if (!network) throw bad('Choose a supported ChangeNOW network.')
+  const toAmountCents = payment.amount + changeNowFeeCents(payment.amount)
+  const toAmount = (toAmountCents / 100).toFixed(2)
+  const pair = {
+    fromCurrency: network.currency,
+    fromNetwork: network.network,
+    toCurrency: 'usdt',
+    toNetwork: 'bsc',
+    flow: 'fixed-rate',
+  }
+  const pairs = await changeNowRequest(
+    changeNowQuery('exchange/available-pairs', pair),
+    { headers: { 'x-api-key': env.CHANGENOW_API_KEY } },
+  )
+  if (
+    !Array.isArray(pairs) ||
+    !pairs.some(
+      (item) =>
+        item.fromCurrency === pair.fromCurrency &&
+        item.fromNetwork === pair.fromNetwork &&
+        item.toCurrency === pair.toCurrency &&
+        item.toNetwork === pair.toNetwork &&
+        item.flow?.['fixed-rate'] === true,
+    )
+  )
+    throw bad(
+      'ChangeNOW fixed-rate payments are unavailable for this network.',
+      503,
+    )
+  const range = await changeNowRequest(changeNowQuery('exchange/range', pair), {
+    headers: { 'x-changenow-api-key': env.CHANGENOW_API_KEY },
+  })
+  const quote = await changeNowRequest(
+    changeNowQuery('exchange/estimated-amount', {
+      ...pair,
+      fromAmount: '',
+      toAmount,
+      type: 'reverse',
+      useRateId: 'true',
+    }),
+    { headers: { 'x-changenow-api-key': env.CHANGENOW_API_KEY } },
+  )
+  const fromAmount = changeNowAmount(quote?.fromAmount)
+  const expectedToAmount = changeNowAmount(quote?.toAmount)
+  const minimum = Number(range?.minAmount)
+  const maximum =
+    range?.maxAmount == null ? null : Number(range.maxAmount)
+  if (
+    !fromAmount ||
+    !expectedToAmount ||
+    typeof quote?.rateId !== 'string' ||
+    !quote.rateId ||
+    !Number.isFinite(minimum) ||
+    Number(fromAmount) < minimum ||
+    (maximum !== null &&
+      (!Number.isFinite(maximum) || Number(fromAmount) > maximum)) ||
+    !changeNowAmountsEqual(expectedToAmount, toAmount)
+  )
+    throw bad(
+      'ChangeNOW could not quote this fixed-rate deposit amount. Choose a different amount or network.',
+      503,
+    )
+  const validUntil = new Date(quote.validUntil)
+  if (!Number.isFinite(validUntil.getTime()) || validUntil <= new Date())
+    throw bad('ChangeNOW returned an expired payment quote. Please try again.', 502)
+  const created = await changeNowRequest('https://api.changenow.io/v2/exchange', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...pair,
+      fromAmount: '',
+      toAmount,
+      type: 'reverse',
+      rateId: quote.rateId,
+      address: env.CHANGENOW_PAYOUT_ADDRESS,
+    }),
+    headers: {
+      'Content-Type': 'application/json',
+      'x-changenow-api-key': env.CHANGENOW_API_KEY,
+    },
+  })
+  const depositExpiresAt = new Date(created?.validUntil)
+  if (
+    !created ||
+    typeof created.id !== 'string' ||
+    !/^[a-z\d]{14}$/i.test(created.id) ||
+    typeof created.payinAddress !== 'string' ||
+    !created.payinAddress ||
+    created.fromCurrency !== pair.fromCurrency ||
+    created.fromNetwork !== pair.fromNetwork ||
+    created.toCurrency !== pair.toCurrency ||
+    created.toNetwork !== pair.toNetwork ||
+    !changeNowAmountsEqual(created.fromAmount, fromAmount) ||
+    !changeNowAmountsEqual(created.toAmount, expectedToAmount) ||
+    created.payoutAddress?.toLowerCase() !==
+      env.CHANGENOW_PAYOUT_ADDRESS.toLowerCase() ||
+    !Number.isFinite(depositExpiresAt.getTime()) ||
+    depositExpiresAt <= new Date()
+  )
+    throw bad('ChangeNOW returned invalid payment instructions.', 502)
+  return {
+    network: selectedNetwork,
+    asset: network.asset,
+    changeNowId: created.id,
+    changeNowPayinAddress: created.payinAddress,
+    changeNowPayinAmount: fromAmount,
+    changeNowExpectedToAmount: expectedToAmount,
+    changeNowValidUntil: depositExpiresAt,
+    changeNowPayoutAddress: env.CHANGENOW_PAYOUT_ADDRESS,
+    changeNowFromCurrency: pair.fromCurrency,
+    changeNowFromNetwork: pair.fromNetwork,
+    changeNowToCurrency: pair.toCurrency,
+    changeNowToNetwork: pair.toNetwork,
+    changeNowFee: changeNowFeeCents(payment.amount),
+    changeNowProviderStatus: 'new',
+  }
+}
+export async function getChangeNowStatus(payment) {
+  if (!changeNowApiReady())
+    throw bad('ChangeNOW payment verification is unavailable.', 503)
+  return changeNowRequest(
+    changeNowQuery('exchange/by-id', { id: payment.changeNowId }),
+    { headers: { 'x-changenow-api-key': env.CHANGENOW_API_KEY } },
+  )
+}
+export function interpretChangeNowStatus(payment, result) {
+  const details = {
+    changeNowProviderStatus:
+      typeof result?.status === 'string' ? result.status : 'unknown',
+    changeNowReceivedAmount: changeNowAmount(result?.amountFrom) || null,
+    changeNowReceivedToAmount: changeNowAmount(result?.amountTo) || null,
+    changeNowPayinHash:
+      typeof result?.payinHash === 'string' ? result.payinHash : null,
+    changeNowPayoutHash:
+      typeof result?.payoutHash === 'string' ? result.payoutHash : null,
+  }
+  const exactOrder =
+    result?.id === payment.changeNowId &&
+    result.fromCurrency === payment.changeNowFromCurrency &&
+    result.fromNetwork === payment.changeNowFromNetwork &&
+    result.toCurrency === payment.changeNowToCurrency &&
+    result.toNetwork === payment.changeNowToNetwork &&
+    result.payinAddress === payment.changeNowPayinAddress &&
+    typeof result.payoutAddress === 'string' &&
+    result.payoutAddress.toLowerCase() ===
+      payment.changeNowPayoutAddress.toLowerCase()
+  if (!exactOrder) return { status: 'review', details }
+  if (
+    result.status === 'finished' &&
+    changeNowAmountsEqual(
+      result.expectedAmountFrom,
+      payment.changeNowPayinAmount,
+    ) &&
+    changeNowAmountsEqual(result.amountFrom, payment.changeNowPayinAmount) &&
+    changeNowAmountsEqual(
+      result.expectedAmountTo,
+      payment.changeNowExpectedToAmount,
+    ) &&
+    changeNowAmountsEqual(
+      result.amountTo,
+      payment.changeNowExpectedToAmount,
+    )
+  )
+    return { status: 'paid', details }
+  if (['failed', 'refunded'].includes(result.status))
+    return { status: 'rejected', details }
+  if (
+    ['new', 'waiting', 'confirming', 'exchanging', 'sending', 'verifying'].includes(
+      result.status,
+    )
+  )
+    return { status: 'pending', details }
+  return { status: 'review', details }
 }
 export async function youtubeProfile(url) {
   if (!youtubeReady())
@@ -485,6 +745,8 @@ function card(path, payload) {
 export async function createCheckout(payment) {
   const trade = String(payment._id)
   const returnUrl = origin + '/app/wallet?payment=' + trade
+  if (payment.method === 'changenow')
+    return createChangeNowCheckout(payment, payment.network)
   if (payment.method === 'heleket') {
     if (!heleketReady())
       throw bad('Heleket payments are awaiting provider configuration.', 503)

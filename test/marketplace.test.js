@@ -23,6 +23,8 @@ import {
   creditHeleketPayment,
   fundDeal,
   paymentAvailability,
+  reconcilePayment,
+  reviewChangeNowDeposit,
   reviewManualDeposit,
   splitFee,
   walletUpgradeInput,
@@ -37,10 +39,13 @@ import {
   heleketOriginsReady,
   heleketSignature,
   verifyHeleketSignature,
+  changeNowFeeCents,
+  createChangeNowCheckout,
+  interpretChangeNowStatus,
 } from '../src/services.js'
 import { authRoutes } from '../src/auth.js'
 import { adminRoutes } from '../src/admin.js'
-import { renderEmail } from '../src/mail.js'
+import { renderEmail, smtpTransportOptions } from '../src/mail.js'
 import { encryptCredentials, decryptCredentials } from '../src/credentials.js'
 import { displayAmount } from '../../frontend/src/preferences.js'
 
@@ -122,6 +127,7 @@ test('branded email template includes the logo, action, and safe escaped content
     actionLabel: 'Verify email address',
     note: 'If this was not you, ignore this email.',
   })
+
   assert.match(rendered.html, /src="cid:accswap-logo"/)
   assert.match(rendered.html, /Verify email address/)
   assert.match(rendered.html, /Welcome &lt;friend&gt;\./)
@@ -137,6 +143,35 @@ test('branded email template includes the logo, action, and safe escaped content
     }),
   )
 })
+
+test('SMTP transport uses STARTTLS on port 587 and requires credentials', () => {
+  const config = {
+    SMTP_HOST: 'smtp-relay.brevo.com',
+    SMTP_PORT: '587',
+    SMTP_USER: 'smtp-login@smtp-brevo.com',
+    SMTP_PASS: 'test-smtp-key',
+    SMTP_SECURE: 'false',
+  }
+  const options = smtpTransportOptions(config)
+  assert.equal(options.host, 'smtp-relay.brevo.com')
+  assert.equal(options.port, 587)
+  assert.equal(options.secure, false)
+  assert.equal(options.requireTLS, true)
+  assert.deepEqual(options.auth, {
+    user: 'smtp-login@smtp-brevo.com',
+    pass: 'test-smtp-key',
+  })
+  assert.equal(smtpTransportOptions({ ...config, SMTP_PASS: '' }), null)
+  const secureOptions = smtpTransportOptions({
+    ...config,
+    SMTP_PORT: '465',
+    SMTP_SECURE: 'true',
+  })
+  assert.equal(secureOptions.secure, true)
+  assert.equal(secureOptions.requireTLS, false)
+  assert.equal(smtpTransportOptions({ ...config, SMTP_PORT: 'invalid' }), null)
+})
+
 test('Apify profile lookups use the platform Actor and normalize live fields', async () => {
   const originalFetch = globalThis.fetch
   const originalToken = process.env.APIFY_API_TOKEN
@@ -225,28 +260,43 @@ test('Apify profile lookups use the platform Actor and normalize live fields', a
     else process.env.APIFY_API_TOKEN = originalToken
   }
 })
-test('only Heleket is offered for live deposits', () => {
+test('ChangeNOW remains independent and unavailable without credentials', () => {
   assert.equal(defaults.enableHeleket, true)
-  const methods = paymentAvailability({
-    ...defaults,
-    enableBinance: true,
-    enableCard: true,
-    enableHeleket: true,
-  })
-  assert.deepEqual(
-    Object.fromEntries(
-      ['usdt_bep20', 'usdt_trc20', 'bitcoin_btc', 'card'].map((method) => [
-        method,
-        methods[method],
-      ]),
-    ),
-    {
-      usdt_bep20: false,
-      usdt_trc20: false,
-      bitcoin_btc: false,
-      card: false,
-    },
-  )
+  assert.equal(defaults.enableChangeNow, true)
+  const originalKey = process.env.CHANGENOW_API_KEY
+  const originalAddress = process.env.CHANGENOW_PAYOUT_ADDRESS
+  delete process.env.CHANGENOW_API_KEY
+  delete process.env.CHANGENOW_PAYOUT_ADDRESS
+  try {
+    const methods = paymentAvailability({
+      ...defaults,
+      enableBinance: true,
+      enableCard: true,
+      enableHeleket: true,
+      enableChangeNow: true,
+    })
+    assert.deepEqual(
+      Object.fromEntries(
+        ['usdt_bep20', 'usdt_trc20', 'bitcoin_btc', 'card'].map((method) => [
+          method,
+          methods[method],
+        ]),
+      ),
+      {
+        usdt_bep20: false,
+        usdt_trc20: false,
+        bitcoin_btc: false,
+        card: false,
+      },
+    )
+    assert.equal(methods.changenow, false)
+  } finally {
+    if (originalKey === undefined) delete process.env.CHANGENOW_API_KEY
+    else process.env.CHANGENOW_API_KEY = originalKey
+    if (originalAddress === undefined)
+      delete process.env.CHANGENOW_PAYOUT_ADDRESS
+    else process.env.CHANGENOW_PAYOUT_ADDRESS = originalAddress
+  }
 })
 test('local Heleket checkout requires a public HTTPS callback URL', () => {
   assert.equal(
@@ -366,6 +416,482 @@ test('Heleket payment credits the crypto balance once', async () => {
   assert.equal(state.payment.status, 'paid')
   assert.equal(state.balance.crypto, 100)
   assert.equal(state.ledger.length, 1)
+})
+test('ChangeNOW uses only a supported fixed-rate quote and charges 2%', async () => {
+  const originalKey = process.env.CHANGENOW_API_KEY
+  const originalAddress = process.env.CHANGENOW_PAYOUT_ADDRESS
+  const originalFetch = globalThis.fetch
+  process.env.CHANGENOW_API_KEY = 'test-changenow-key'
+  process.env.CHANGENOW_PAYOUT_ADDRESS =
+    '0x9Ee4ed8B612884dAd8dFc557C445C0D6b17218eF'
+  const requests = []
+  globalThis.fetch = async (url, options = {}) => {
+    const parsed = new URL(url)
+    requests.push({ url: parsed, options })
+    const body =
+      parsed.pathname.endsWith('/available-pairs')
+        ? [
+            {
+              fromCurrency: 'usdt',
+              fromNetwork: 'trx',
+              toCurrency: 'usdt',
+              toNetwork: 'bsc',
+              flow: { 'fixed-rate': true },
+            },
+          ]
+        : parsed.pathname.endsWith('/range')
+          ? { minAmount: 0.01, maxAmount: null }
+          : parsed.pathname.endsWith('/estimated-amount')
+            ? {
+                fromAmount: 1.03,
+                toAmount: 1.02,
+                rateId: 'fixed-rate-id',
+                validUntil: new Date(Date.now() + 600000).toISOString(),
+              }
+            : {
+                id: '0123456789abcd',
+                fromAmount: 1.03,
+                toAmount: 1.02,
+                fromCurrency: 'usdt',
+                fromNetwork: 'trx',
+                toCurrency: 'usdt',
+                toNetwork: 'bsc',
+                payoutAddress: process.env.CHANGENOW_PAYOUT_ADDRESS,
+                payinAddress: 'TTestDepositAddress',
+                validUntil: new Date(Date.now() + 600000).toISOString(),
+              }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => body,
+    }
+  }
+  try {
+    assert.equal(changeNowFeeCents(100), 2)
+    assert.equal(changeNowFeeCents(101), 2)
+    assert.equal(changeNowFeeCents(10000), 200)
+    const checkout = await createChangeNowCheckout(
+      { _id: new ObjectId(), amount: 100 },
+      'TRC20',
+    )
+    assert.equal(checkout.changeNowPayinAmount, '1.03')
+    assert.equal(checkout.changeNowExpectedToAmount, '1.02')
+    assert.equal(checkout.changeNowFee, 2)
+    assert.equal(checkout.network, 'TRC20')
+    assert.equal(requests.length, 4)
+    assert.equal(
+      requests[0].options.headers['x-api-key'],
+      'test-changenow-key',
+    )
+    assert.equal(
+      requests[2].url.searchParams.get('flow'),
+      'fixed-rate',
+    )
+    assert.equal(requests[2].url.searchParams.get('type'), 'reverse')
+    const createBody = JSON.parse(requests[3].options.body)
+    assert.equal(createBody.flow, 'fixed-rate')
+    assert.equal(createBody.type, 'reverse')
+    assert.equal(createBody.toAmount, '1.02')
+    assert.equal(createBody.address, process.env.CHANGENOW_PAYOUT_ADDRESS)
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalKey === undefined) delete process.env.CHANGENOW_API_KEY
+    else process.env.CHANGENOW_API_KEY = originalKey
+    if (originalAddress === undefined)
+      delete process.env.CHANGENOW_PAYOUT_ADDRESS
+    else process.env.CHANGENOW_PAYOUT_ADDRESS = originalAddress
+  }
+})
+test('ChangeNOW does not fall back when a fixed-rate pair is unavailable', async () => {
+  const originalKey = process.env.CHANGENOW_API_KEY
+  const originalAddress = process.env.CHANGENOW_PAYOUT_ADDRESS
+  const originalFetch = globalThis.fetch
+  process.env.CHANGENOW_API_KEY = 'test-changenow-key'
+  process.env.CHANGENOW_PAYOUT_ADDRESS =
+    '0x9Ee4ed8B612884dAd8dFc557C445C0D6b17218eF'
+  let requests = 0
+  globalThis.fetch = async () => {
+    requests += 1
+    return {
+      ok: true,
+      status: 200,
+      json: async () => [
+        {
+          fromCurrency: 'btc',
+          fromNetwork: 'btc',
+          toCurrency: 'usdt',
+          toNetwork: 'bsc',
+          flow: { standard: true, 'fixed-rate': false },
+        },
+      ],
+    }
+  }
+  try {
+    await assert.rejects(
+      createChangeNowCheckout({ _id: new ObjectId(), amount: 100 }, 'BTC'),
+      { status: 503 },
+    )
+    assert.equal(requests, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalKey === undefined) delete process.env.CHANGENOW_API_KEY
+    else process.env.CHANGENOW_API_KEY = originalKey
+    if (originalAddress === undefined)
+      delete process.env.CHANGENOW_PAYOUT_ADDRESS
+    else process.env.CHANGENOW_PAYOUT_ADDRESS = originalAddress
+  }
+})
+test('ChangeNOW status requires an exact completed order', () => {
+  const payment = {
+    changeNowId: '0123456789abcd',
+    changeNowFromCurrency: 'btc',
+    changeNowFromNetwork: 'btc',
+    changeNowToCurrency: 'usdt',
+    changeNowToNetwork: 'bsc',
+    changeNowPayinAddress: 'bc1qpaymentaddress',
+    changeNowPayinAmount: '0.00001',
+    changeNowExpectedToAmount: '1.02',
+    changeNowPayoutAddress: '0x9Ee4ed8B612884dAd8dFc557C445C0D6b17218eF',
+  }
+  const order = {
+    id: payment.changeNowId,
+    status: 'finished',
+    fromCurrency: 'btc',
+    fromNetwork: 'btc',
+    toCurrency: 'usdt',
+    toNetwork: 'bsc',
+    payinAddress: payment.changeNowPayinAddress,
+    payoutAddress: payment.changeNowPayoutAddress.toLowerCase(),
+    expectedAmountFrom: '0.00001000',
+    amountFrom: 0.00001,
+    expectedAmountTo: 1.02,
+    amountTo: '1.0200',
+    payinHash: 'payin-hash',
+    payoutHash: 'payout-hash',
+  }
+  assert.equal(interpretChangeNowStatus(payment, order).status, 'paid')
+  assert.equal(
+    interpretChangeNowStatus(payment, { ...order, amountFrom: '0.000009' })
+      .status,
+    'review',
+  )
+  assert.equal(
+    interpretChangeNowStatus(payment, { ...order, fromNetwork: 'eth' }).status,
+    'review',
+  )
+  assert.equal(
+    interpretChangeNowStatus(payment, { ...order, status: 'waiting' }).status,
+    'pending',
+  )
+  assert.equal(
+    interpretChangeNowStatus(payment, { ...order, status: 'refunded' }).status,
+    'rejected',
+  )
+})
+test('ChangeNOW finished payments credit the crypto wallet once', async () => {
+  const originalKey = process.env.CHANGENOW_API_KEY
+  const originalAddress = process.env.CHANGENOW_PAYOUT_ADDRESS
+  const originalFetch = globalThis.fetch
+  process.env.CHANGENOW_API_KEY = 'test-changenow-key'
+  process.env.CHANGENOW_PAYOUT_ADDRESS =
+    '0x9Ee4ed8B612884dAd8dFc557C445C0D6b17218eF'
+  const payment = {
+    _id: new ObjectId(),
+    user: new ObjectId(),
+    method: 'changenow',
+    status: 'pending',
+    amount: 1000,
+    changeNowId: '0123456789abcd',
+    changeNowFromCurrency: 'btc',
+    changeNowFromNetwork: 'btc',
+    changeNowToCurrency: 'usdt',
+    changeNowToNetwork: 'bsc',
+    changeNowPayinAddress: 'bc1qpaymentaddress',
+    changeNowPayinAmount: '0.0001',
+    changeNowExpectedToAmount: '10.20',
+    changeNowPayoutAddress: process.env.CHANGENOW_PAYOUT_ADDRESS,
+  }
+  const response = {
+    id: payment.changeNowId,
+    status: 'finished',
+    fromCurrency: 'btc',
+    fromNetwork: 'btc',
+    toCurrency: 'usdt',
+    toNetwork: 'bsc',
+    payinAddress: payment.changeNowPayinAddress,
+    payoutAddress: payment.changeNowPayoutAddress,
+    expectedAmountFrom: '0.0001',
+    amountFrom: '0.0001',
+    expectedAmountTo: '10.2',
+    amountTo: '10.20',
+    payinHash: 'payin-hash',
+    payoutHash: 'payout-hash',
+  }
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => response,
+  })
+  const state = {
+    payment: { ...payment },
+    balance: null,
+    ledger: [],
+    notifications: [],
+  }
+  const db = {
+    collection(name) {
+      if (name === 'payments')
+        return {
+          updateOne: async (filter, update) => {
+            if (
+              String(filter._id) !== String(state.payment._id) ||
+              filter.method !== 'changenow' ||
+              state.payment.status !== filter.status
+            )
+              return { modifiedCount: 0 }
+            Object.assign(state.payment, update.$set)
+            return { modifiedCount: 1 }
+          },
+        }
+      if (name === 'balances')
+        return {
+          updateOne: async (filter, update, options = {}) => {
+            if (!state.balance && options.upsert)
+              state.balance = { ...update.$setOnInsert, _id: filter._id }
+            for (const [field, amount] of Object.entries(update.$inc || {}))
+              state.balance[field] += amount
+            return { matchedCount: 1 }
+          },
+        }
+      return {
+        insertOne: async (row) => {
+          if (name === 'ledger') state.ledger.push(row)
+          if (name === 'notifications') state.notifications.push(row)
+          return { insertedId: row._id }
+        },
+      }
+    },
+  }
+  const client = {
+    withSession: (callback) =>
+      callback({ withTransaction: (operation) => operation() }),
+  }
+  try {
+    assert.deepEqual(await reconcilePayment(db, client, payment), {
+      status: 'paid',
+    })
+    assert.deepEqual(await reconcilePayment(db, client, payment), {
+      status: 'paid',
+    })
+    assert.equal(state.payment.status, 'paid')
+    assert.equal(state.balance.crypto, 1000)
+    assert.equal(state.ledger.length, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalKey === undefined) delete process.env.CHANGENOW_API_KEY
+    else process.env.CHANGENOW_API_KEY = originalKey
+    if (originalAddress === undefined)
+      delete process.env.CHANGENOW_PAYOUT_ADDRESS
+    else process.env.CHANGENOW_PAYOUT_ADDRESS = originalAddress
+  }
+})
+test('ChangeNOW amount mismatches are held for review without wallet credit', async () => {
+  const originalKey = process.env.CHANGENOW_API_KEY
+  const originalAddress = process.env.CHANGENOW_PAYOUT_ADDRESS
+  const originalFetch = globalThis.fetch
+  process.env.CHANGENOW_API_KEY = 'test-changenow-key'
+  process.env.CHANGENOW_PAYOUT_ADDRESS =
+    '0x9Ee4ed8B612884dAd8dFc557C445C0D6b17218eF'
+  const payment = {
+    _id: new ObjectId(),
+    user: new ObjectId(),
+    method: 'changenow',
+    status: 'pending',
+    amount: 1000,
+    changeNowId: '0123456789abcd',
+    changeNowFromCurrency: 'btc',
+    changeNowFromNetwork: 'btc',
+    changeNowToCurrency: 'usdt',
+    changeNowToNetwork: 'bsc',
+    changeNowPayinAddress: 'bc1qpaymentaddress',
+    changeNowPayinAmount: '0.0001',
+    changeNowExpectedToAmount: '10.20',
+    changeNowPayoutAddress: process.env.CHANGENOW_PAYOUT_ADDRESS,
+  }
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      id: payment.changeNowId,
+      status: 'finished',
+      fromCurrency: 'btc',
+      fromNetwork: 'btc',
+      toCurrency: 'usdt',
+      toNetwork: 'bsc',
+      payinAddress: payment.changeNowPayinAddress,
+      payoutAddress: payment.changeNowPayoutAddress,
+      expectedAmountFrom: '0.0001',
+      amountFrom: '0.00009',
+      expectedAmountTo: '10.2',
+      amountTo: '10.2',
+    }),
+  })
+  const state = {
+    payment: { ...payment },
+    balance: null,
+    ledger: [],
+    notifications: [],
+  }
+  const db = {
+    collection(name) {
+      if (name === 'payments')
+        return {
+          updateOne: async (filter, update) => {
+            if (
+              String(filter._id) !== String(state.payment._id) ||
+              filter.method !== 'changenow' ||
+              state.payment.status !== filter.status
+            )
+              return { modifiedCount: 0 }
+            Object.assign(state.payment, update.$set)
+            return { modifiedCount: 1 }
+          },
+        }
+      if (name === 'balances')
+        return {
+          updateOne: async (filter, update, options = {}) => {
+            if (!state.balance && options.upsert)
+              state.balance = { ...update.$setOnInsert, _id: filter._id }
+            for (const [field, amount] of Object.entries(update.$inc || {}))
+              state.balance[field] += amount
+            return { matchedCount: 1 }
+          },
+        }
+      return {
+        insertOne: async (row) => {
+          if (name === 'ledger') state.ledger.push(row)
+          if (name === 'notifications') state.notifications.push(row)
+          return { insertedId: row._id }
+        },
+      }
+    },
+  }
+  const client = {
+    withSession: (callback) =>
+      callback({ withTransaction: (operation) => operation() }),
+  }
+  try {
+    assert.deepEqual(await reconcilePayment(db, client, payment), {
+      status: 'review',
+    })
+    assert.equal(state.payment.status, 'review')
+    assert.equal(state.balance, null)
+    assert.equal(state.ledger.length, 0)
+    assert.equal(state.notifications.length, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalKey === undefined) delete process.env.CHANGENOW_API_KEY
+    else process.env.CHANGENOW_API_KEY = originalKey
+    if (originalAddress === undefined)
+      delete process.env.CHANGENOW_PAYOUT_ADDRESS
+    else process.env.CHANGENOW_PAYOUT_ADDRESS = originalAddress
+  }
+})
+test('ChangeNOW admin review can issue only an explicit partial credit once', async () => {
+  const payment = {
+    _id: new ObjectId(),
+    user: new ObjectId(),
+    method: 'changenow',
+    status: 'review',
+    amount: 1000,
+  }
+  const actor = new ObjectId()
+  const state = {
+    payment: { ...payment },
+    balance: null,
+    ledger: [],
+    notifications: [],
+    audit: [],
+  }
+  const db = {
+    collection(name) {
+      if (name === 'payments')
+        return {
+          findOne: async (filter) =>
+            state.payment.status === filter.status ? state.payment : null,
+          updateOne: async (filter, update) => {
+            if (
+              String(filter._id) !== String(state.payment._id) ||
+              filter.method !== 'changenow' ||
+              state.payment.status !== filter.status
+            )
+              return { modifiedCount: 0 }
+            Object.assign(state.payment, update.$set)
+            return { modifiedCount: 1 }
+          },
+        }
+      if (name === 'balances')
+        return {
+          updateOne: async (filter, update, options = {}) => {
+            if (!state.balance && options.upsert)
+              state.balance = { ...update.$setOnInsert, _id: filter._id }
+            for (const [field, amount] of Object.entries(update.$inc || {}))
+              state.balance[field] += amount
+            return { matchedCount: 1 }
+          },
+        }
+      return {
+        insertOne: async (row) => {
+          if (name === 'ledger') state.ledger.push(row)
+          if (name === 'notifications') state.notifications.push(row)
+          if (name === 'audit') state.audit.push(row)
+          return { insertedId: row._id }
+        },
+      }
+    },
+  }
+  const client = {
+    withSession: (callback) =>
+      callback({ withTransaction: (operation) => operation() }),
+  }
+  await assert.rejects(
+    reviewChangeNowDeposit(
+      db,
+      client,
+      payment._id,
+      'approve',
+      'Checked details',
+      actor,
+      1001,
+    ),
+    { status: 400 },
+  )
+  assert.deepEqual(
+    await reviewChangeNowDeposit(
+      db,
+      client,
+      payment._id,
+      'approve',
+      'Verified partial payment',
+      actor,
+      500,
+    ),
+    { status: 'paid' },
+  )
+  assert.equal(state.balance.crypto, 500)
+  assert.equal(state.ledger.length, 1)
+  await assert.rejects(
+    reviewChangeNowDeposit(
+      db,
+      client,
+      payment._id,
+      'approve',
+      'Repeated review',
+      actor,
+      500,
+    ),
+    { status: 409 },
+  )
 })
 test('fees round in cents, enforce the minimum, and spend credits first', () => {
   assert.equal(fee(1200, defaults.fees, 'standard'), 100)

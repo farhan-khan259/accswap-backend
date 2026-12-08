@@ -25,9 +25,12 @@ import { signedIn } from './auth.js'
 import {
   binanceReady,
   cardReady,
+  changeNowReady,
   checkCheckout,
   createCheckout,
+  getChangeNowStatus,
   heleketReady,
+  interpretChangeNowStatus,
   isManualCryptoMethod,
   manualCryptoLabel,
   manualCryptoMethods,
@@ -89,6 +92,7 @@ export function paymentAvailability(config) {
     ),
     card: false,
     heleket: config.enableHeleket && heleketReady(),
+    changenow: config.enableChangeNow && changeNowReady(),
     demo,
   }
 }
@@ -288,6 +292,96 @@ export async function finishPayout(
 }
 export async function reconcilePayment(db, client, payment) {
   if (payment.status === 'paid') return { status: 'paid' }
+  if (payment.method === 'changenow') {
+    if (payment.status !== 'pending') return { status: payment.status }
+    const result = await getChangeNowStatus(payment)
+    const outcome = interpretChangeNowStatus(payment, result)
+    const fields = {
+      ...outcome.details,
+      ...(outcome.status === 'review'
+        ? {
+            reviewNote:
+              'ChangeNOW payment details did not match the quoted order. This deposit needs admin review.',
+          }
+        : {}),
+    }
+    if (outcome.status === 'pending') {
+      await db.collection('payments').updateOne(
+        { _id: payment._id, method: 'changenow', status: 'pending' },
+        { $set: fields },
+      )
+      return { status: 'pending' }
+    }
+    if (outcome.status === 'review') {
+      await transact(client, async (session) => {
+        const changed = await db.collection('payments').updateOne(
+          { _id: payment._id, method: 'changenow', status: 'pending' },
+          { $set: { ...fields, status: 'review' } },
+          { session },
+        )
+        if (changed.modifiedCount)
+          await notify(
+            db,
+            payment.user,
+            'Deposit needs review',
+            fields.reviewNote,
+            '/app/wallet',
+            session,
+          )
+      })
+      return { status: 'review' }
+    }
+    if (outcome.status === 'rejected') {
+      await transact(client, async (session) => {
+        const changed = await db.collection('payments').updateOne(
+          { _id: payment._id, method: 'changenow', status: 'pending' },
+          {
+            $set: {
+              ...fields,
+              status: 'rejected',
+              reviewNote: 'ChangeNOW reports this exchange as failed or refunded.',
+            },
+          },
+          { session },
+        )
+        if (changed.modifiedCount)
+          await notify(
+            db,
+            payment.user,
+            'Deposit not completed',
+            'ChangeNOW reports this exchange as failed or refunded. Contact support if you believe funds were sent.',
+            '/app/wallet',
+            session,
+          )
+      })
+      return { status: 'rejected' }
+    }
+    await transact(client, async (session) => {
+      const changed = await db.collection('payments').updateOne(
+        { _id: payment._id, method: 'changenow', status: 'pending' },
+        { $set: { ...fields, status: 'paid', paidAt: date() } },
+        { session },
+      )
+      if (!changed.modifiedCount) return
+      await ledger(
+        db,
+        payment.user,
+        { crypto: payment.amount },
+        'deposit',
+        payment._id,
+        session,
+      )
+      await notify(
+        db,
+        payment.user,
+        'Deposit confirmed',
+        'Your ChangeNOW deposit has been verified and added to your wallet.',
+        '/app/wallet',
+        session,
+      )
+    })
+    return { status: 'paid' }
+  }
   if (payment.status !== 'pending') throw bad('Payment was not started.', 409)
   if (isManualCryptoMethod(payment.method))
     throw bad('This deposit is awaiting manual admin review.', 409)
@@ -322,6 +416,82 @@ export async function reconcilePayment(db, client, payment) {
     )
   })
   return { status: 'paid' }
+}
+export async function reviewChangeNowDeposit(
+  db,
+  client,
+  paymentId,
+  action,
+  note,
+  actor,
+  creditAmount,
+) {
+  if (!['approve', 'reject'].includes(action))
+    throw bad('Choose an admin review action.')
+  if (
+    action === 'approve' &&
+    (!Number.isSafeInteger(creditAmount) || creditAmount < 1)
+  )
+    throw bad('Enter the wallet credit amount to approve.')
+  await transact(client, async (session) => {
+    const payments = db.collection('payments')
+    const filter = {
+      _id: paymentId,
+      method: 'changenow',
+      status: 'review',
+    }
+    const payment = await payments.findOne(filter, { session })
+    if (!payment) throw bad('This deposit is no longer awaiting review.', 409)
+    if (action === 'approve' && creditAmount > payment.amount)
+      throw bad('Approved wallet credit cannot exceed the requested amount.')
+    const status = action === 'approve' ? 'paid' : 'rejected'
+    const changed = await payments.updateOne(
+      filter,
+      {
+        $set: {
+          status,
+          reviewNote: note,
+          reviewedAt: date(),
+          reviewedBy: actor,
+          ...(status === 'paid'
+            ? { paidAt: date(), creditedAmount: creditAmount }
+            : {}),
+        },
+      },
+      { session },
+    )
+    if (!changed.modifiedCount)
+      throw bad('This deposit is no longer awaiting review.', 409)
+    if (status === 'paid')
+      await ledger(
+        db,
+        payment.user,
+        { crypto: creditAmount },
+        'deposit',
+        paymentId,
+        session,
+      )
+    await notify(
+      db,
+      payment.user,
+      status === 'paid' ? 'Deposit approved' : 'Deposit rejected',
+      status === 'paid'
+        ? `Your ChangeNOW deposit has been approved for $${(creditAmount / 100).toFixed(2)}.`
+        : `Your ChangeNOW deposit was rejected: ${note}`,
+      '/app/wallet',
+      session,
+    )
+    await db.collection('audit').insertOne(
+      {
+        actor,
+        action: 'payment.' + status,
+        target: paymentId,
+        createdAt: date(),
+      },
+      { session },
+    )
+  })
+  return { status: action === 'approve' ? 'paid' : 'rejected' }
 }
 export async function creditHeleketPayment(db, client, payment) {
   if (payment.status === 'paid') return
@@ -780,11 +950,13 @@ export function dealsRoutes(db, client, settings, getThread) {
           'usdt_bep20',
           'usdt_trc20',
           'bitcoin_btc',
+          'changenow',
           'heleket',
           'card',
           'demo',
         ]),
         amount: money,
+        network: z.enum(['TRC20', 'ERC20', 'BTC']).optional(),
         proof: z.string().regex(/^[a-f\d]{24}$/i).optional(),
       }),
       req.body,
@@ -792,7 +964,20 @@ export function dealsRoutes(db, client, settings, getThread) {
     const available = paymentAvailability(await settings())
     if (!available[input.method])
       throw bad('This payment method is currently unavailable.', 503)
-    if (input.method !== 'heleket' && input.amount < 200)
+    if (input.method === 'changenow' && !input.network)
+      throw bad('Choose a ChangeNOW deposit network.')
+    if (input.method !== 'changenow' && input.network)
+      throw bad('A deposit network is only used for ChangeNOW payments.')
+    if (
+      input.method === 'changenow' &&
+      input.amount < 100
+    )
+      throw bad('The minimum ChangeNOW wallet credit is $1.00.')
+    if (
+      input.method !== 'heleket' &&
+      input.method !== 'changenow' &&
+      input.amount < 200
+    )
       throw bad('The minimum deposit for this payment method is $2.00.')
     if (isManualCryptoMethod(input.method) && !input.proof)
       throw bad('Upload a screenshot of your crypto payment.')
@@ -846,9 +1031,26 @@ export function dealsRoutes(db, client, settings, getThread) {
       return
     }
     payment.status = 'draft'
+    if (input.method === 'changenow') payment.network = input.network
     await payments.insertOne(payment)
-    const checkout =
-      input.method === 'demo' ? {} : await createCheckout(payment)
+    let checkout
+    try {
+      checkout =
+        input.method === 'demo' ? {} : await createCheckout(payment)
+    } catch (error) {
+      if (input.method === 'changenow')
+        await payments.updateOne(
+          { _id: payment._id, status: 'draft' },
+          {
+            $set: {
+              status: 'rejected',
+              reviewNote:
+                'ChangeNOW could not create payment instructions. No wallet credit was issued.',
+            },
+          },
+        )
+      throw error
+    }
     await payments.updateOne(
       { _id: payment._id, status: 'draft' },
       { $set: { ...checkout, status: 'pending' } },

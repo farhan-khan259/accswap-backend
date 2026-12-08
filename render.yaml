@@ -13,10 +13,16 @@ services:
         value: 0.0.0.0
       - key: APP_ORIGIN
         value: https://accswap-frontend.onrender.com
+      - key: API_ORIGIN
+        sync: false
       - key: MONGODB_URI
         sync: false
       - key: MONGODB_DB_NAME
         value: accswap
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
       - key: DEMO_MODE
         value: "false"
       - key: SEED_DEMO
@@ -31,11 +37,25 @@ services:
         sync: false
       - key: APIFY_API_TOKEN
         sync: false
+      - key: DEAL_CREDENTIALS_KEY
+        sync: false
       - key: HELEKET_MERCHANT_ID
         sync: false
       - key: HELEKET_API_KEY
         sync: false
-      - key: SMTP_URL
+      - key: CHANGENOW_API_KEY
         sync: false
+      - key: CHANGENOW_PAYOUT_ADDRESS
+        sync: false
+      - key: SMTP_HOST
+        value: smtp-relay.brevo.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_SECURE
+        value: "false"
       - key: MAIL_FROM
         sync: false

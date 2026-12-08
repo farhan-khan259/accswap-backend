@@ -88,7 +88,19 @@ const indexes = {
     [{ user: 1, createdAt: -1 }],
     [{ deliveryClaimed: 1, createdAt: 1 }],
   ],
-  payments: [[{ user: 1, createdAt: -1 }]],
+  payments: [
+    [{ user: 1, createdAt: -1 }],
+    [
+      { changeNowId: 1 },
+      {
+        unique: true,
+        partialFilterExpression: {
+          method: 'changenow',
+          changeNowId: { $type: 'string' },
+        },
+      },
+    ],
+  ],
   payouts: [
     [{ user: 1, createdAt: -1 }],
     [
