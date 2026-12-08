@@ -46,6 +46,7 @@ import {
 } from '../src/services.js'
 import { authRoutes } from '../src/auth.js'
 import { adminRoutes } from '../src/admin.js'
+import { marketRoutes } from '../src/market.js'
 import { renderEmail, smtpTransportOptions } from '../src/mail.js'
 import { encryptCredentials, decryptCredentials } from '../src/credentials.js'
 import { displayAmount } from '../../frontend/src/preferences.js'
@@ -1080,6 +1081,179 @@ test('listing pin upgrades charge and extend for the selected duration', async (
         server.close((error) => (error ? reject(error) : resolve())),
       )
     }
+  }
+})
+
+test('a seller can bump one live listing every seven days', async () => {
+  const owner = new ObjectId()
+  const listings = [
+    { _id: new ObjectId(), owner, status: 'live' },
+    { _id: new ObjectId(), owner, status: 'live' },
+  ]
+  const user = { _id: owner }
+  const database = {
+    collection(name) {
+      if (name === 'users')
+        return {
+          findOne: async () => user,
+          updateOne: async (filter, update) => {
+            const eligibleAt =
+              filter.$or[1].lastListingBumpAt.$lte.getTime()
+            if (
+              user.lastListingBumpAt &&
+              user.lastListingBumpAt.getTime() > eligibleAt
+            )
+              return { matchedCount: 0 }
+            user.lastListingBumpAt = update.$set.lastListingBumpAt
+            return { matchedCount: 1 }
+          },
+        }
+      if (name === 'listings')
+        return {
+          findOne: async (filter) =>
+            listings.find(
+              (row) =>
+                row._id.equals(filter._id) &&
+                row.owner.equals(filter.owner) &&
+                row.status === filter.status,
+            ) || null,
+          updateOne: async (filter, update) => {
+            const row = listings.find(
+              (item) =>
+                item._id.equals(filter._id) &&
+                item.owner.equals(filter.owner) &&
+                item.status === filter.status,
+            )
+            if (!row) return { matchedCount: 0 }
+            Object.assign(row, update.$set)
+            return { matchedCount: 1 }
+          },
+        }
+      return {}
+    },
+  }
+  const client = {
+    withSession: (callback) =>
+      callback({ withTransaction: (operation) => operation() }),
+  }
+  const app = express()
+  app.use(express.json())
+  app.use((req, _res, next) => {
+    req.user = user
+    next()
+  })
+  app.use(
+    '/api',
+    dealsRoutes(database, client, async () => ({}), async () => {}),
+  )
+  app.use((error, _req, res, _next) =>
+    res.status(error.status || 500).json({ error: error.message }),
+  )
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  const bump = (listing) =>
+    fetch(`http://127.0.0.1:${address.port}/api/my/listings/${listing}/bump`, {
+      method: 'POST',
+    })
+  try {
+    const first = await bump(listings[0]._id.toHexString())
+    assert.equal(first.status, 200)
+    assert.ok(listings[0].bumpedAt instanceof Date)
+    assert.equal(
+      listings[0].bumpedUntil.getTime() - listings[0].bumpedAt.getTime(),
+      7 * 86400000,
+    )
+
+    const second = await bump(listings[1]._id.toHexString())
+    assert.equal(second.status, 429)
+    assert.equal(listings[1].bumpedAt, undefined)
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    )
+  }
+})
+
+test('marketplace ranks pins above active bumps and bumps above regular listings', async () => {
+  let pipeline
+  const lastListingBumpAt = new Date(Date.now() - 86400000)
+  const user = { _id: new ObjectId(), lastListingBumpAt }
+  const database = {
+    collection(name) {
+      if (name === 'listings')
+        return {
+          find: () => {
+            const cursor = {
+              sort() {
+                return this
+              },
+              skip() {
+                return this
+              },
+              limit() {
+                return this
+              },
+              toArray: async () => [],
+            }
+            return cursor
+          },
+          countDocuments: async () => 0,
+          aggregate: (stages) => ({
+            toArray: async () => {
+              pipeline = stages
+              return [{ rows: [], total: [] }]
+            },
+          }),
+        }
+      if (name === 'users') return { findOne: async () => user }
+      return {}
+    },
+  }
+  const app = express()
+  app.use((req, _res, next) => {
+    req.user = user
+    next()
+  })
+  app.use(
+    '/api',
+    marketRoutes(database, async () => ({ enabledPlatforms: ['youtube'] })),
+  )
+  app.use((error, _req, res, _next) =>
+    res.status(error.status || 500).json({ error: error.message }),
+  )
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/listings?sort=price_asc`,
+    )
+    assert.equal(response.status, 200)
+    const rows = pipeline[1].$facet.rows
+    const sort = rows.find((stage) => stage.$sort).$sort
+    assert.deepEqual(sort, {
+      promoted: -1,
+      bumped: -1,
+      bumpOrder: -1,
+      price: 1,
+      _id: 1,
+    })
+    assert.ok(rows.some((stage) => stage.$addFields?.bumped))
+
+    const mine = await fetch(
+      `http://127.0.0.1:${address.port}/api/my/listings`,
+    )
+    assert.equal(mine.status, 200)
+    const myListings = await mine.json()
+    assert.equal(
+      new Date(myListings.nextBumpAt).getTime() - lastListingBumpAt.getTime(),
+      7 * 86400000,
+    )
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    )
   }
 })
 

@@ -9,6 +9,7 @@ import {
   channelUrl,
   code,
   date,
+  days,
   id,
   json,
   money,
@@ -74,6 +75,8 @@ const listProjection = {
   revenue: 1,
   pinnedUntil: 1,
   featured: 1,
+  bumpedAt: 1,
+  bumpedUntil: 1,
   status: 1,
   createdAt: 1,
   verifiedAt: 1,
@@ -225,6 +228,14 @@ export function marketRoutes(db, settings) {
       price_desc: { price: -1 },
       audience: { audience: -1 },
     }[req.query.sort] || { createdAt: -1 }
+    const now = date()
+    const activeBump = {
+      $and: [
+        { $eq: ['$status', 'live'] },
+        { $eq: ['$promoted', false] },
+        { $gt: ['$bumpedUntil', now] },
+      ],
+    }
     const [result] = await listings
       .aggregate([
         { $match: where },
@@ -235,11 +246,25 @@ export function marketRoutes(db, settings) {
               {
                 $addFields: {
                   promoted: {
-                    $or: ['$featured', { $gt: ['$pinnedUntil', date()] }],
+                    $or: ['$featured', { $gt: ['$pinnedUntil', now] }],
                   },
                 },
               },
-              { $sort: { promoted: -1, ...sort, _id: 1 } },
+              {
+                $addFields: {
+                  bumped: activeBump,
+                  bumpOrder: { $cond: [activeBump, '$bumpedAt', null] },
+                },
+              },
+              {
+                $sort: {
+                  promoted: -1,
+                  bumped: -1,
+                  bumpOrder: -1,
+                  ...sort,
+                  _id: 1,
+                },
+              },
               { $skip: (page - 1) * 12 },
               { $limit: 12 },
             ],
@@ -684,7 +709,7 @@ export function marketRoutes(db, settings) {
   router.get('/my/listings', signedIn, async (req, res) => {
     const page = Math.max(1, Math.min(100000, cents(req.query.page, 1)))
     const filter = { owner: req.user._id }
-    const [items, total] = await Promise.all([
+    const [items, total, user] = await Promise.all([
       listings
         .find(filter, {
           projection: { ...listProjection, reviewNote: 1, proof: 1 },
@@ -694,8 +719,22 @@ export function marketRoutes(db, settings) {
         .limit(24)
         .toArray(),
       listings.countDocuments(filter),
+      users.findOne(
+        { _id: req.user._id },
+        { projection: { lastListingBumpAt: 1 } },
+      ),
     ])
-    res.json({ items, total, page, pageSize: 24 })
+    const nextBumpAt = user?.lastListingBumpAt
+      ? new Date(+user.lastListingBumpAt + days(7))
+      : null
+    res.json({
+      items,
+      total,
+      page,
+      pageSize: 24,
+      nextBumpAt:
+        nextBumpAt && nextBumpAt.getTime() > Date.now() ? nextBumpAt : null,
+    })
   })
   router.post('/my/import', signedIn, async (req, res) => {
     const { rows } = json(

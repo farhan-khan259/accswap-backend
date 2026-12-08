@@ -1220,6 +1220,56 @@ export function dealsRoutes(db, client, settings, getThread) {
     })
     res.json({ ok: true })
   })
+  router.post('/my/listings/:id/bump', signedIn, async (req, res) => {
+    const now = date()
+    const eligibleAt = new Date(now.getTime() - days(7))
+    const nextBumpAt = new Date(now.getTime() + days(7))
+    await transact(client, async (session) => {
+      const user = await required(users, { _id: req.user._id }, undefined, {
+        session,
+      })
+      const target = await required(
+        listings,
+        {
+          _id: id(req.params.id),
+          owner: user._id,
+          status: 'live',
+        },
+        'Listing cannot be bumped.',
+        { session },
+      )
+      if (
+        user.lastListingBumpAt &&
+        +user.lastListingBumpAt > eligibleAt.getTime()
+      )
+        throw bad('You can bump one listing every 7 days.', 429)
+      const claimed = await users.updateOne(
+        {
+          _id: user._id,
+          $or: [
+            { lastListingBumpAt: { $exists: false } },
+            { lastListingBumpAt: { $lte: eligibleAt } },
+          ],
+        },
+        { $set: { lastListingBumpAt: now } },
+        { session },
+      )
+      if (!claimed.matchedCount)
+        throw bad('You can bump one listing every 7 days.', 429)
+      const bumped = await listings.updateOne(
+        { _id: target._id, owner: user._id, status: 'live' },
+        {
+          $set: {
+            bumpedAt: now,
+            bumpedUntil: nextBumpAt,
+          },
+        },
+        { session },
+      )
+      if (!bumped.matchedCount) throw bad('Listing cannot be bumped.', 409)
+    })
+    res.json({ ok: true, nextBumpAt })
+  })
   router.get('/invoices', async (req, res) => {
     const rows = await deals
       .find({ buyer: req.user._id, status: 'complete' })
