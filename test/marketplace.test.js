@@ -19,6 +19,7 @@ import {
   hashPassword,
 } from '../src/core.js'
 import {
+  dealsRoutes,
   dealStartInput,
   creditHeleketPayment,
   fundDeal,
@@ -945,6 +946,15 @@ test('Premium pricing and membership terms are validated and calendar-based', ()
   assert.equal(walletUpgradeInput.parse({ kind: 'premium', months: 2 }).months, 2)
   assert.throws(() => walletUpgradeInput.parse({ kind: 'premium' }))
   assert.equal(walletUpgradeInput.parse({ kind: 'reseller' }).kind, 'reseller')
+  assert.equal(
+    walletUpgradeInput.parse({ kind: 'pin', pinDays: 14 }).pinDays,
+    14,
+  )
+  assert.equal(
+    walletUpgradeInput.parse({ kind: 'pin', pinDays: 30 }).pinDays,
+    30,
+  )
+  assert.throws(() => walletUpgradeInput.parse({ kind: 'pin', pinDays: 7 }))
 
   const now = new Date('2025-01-31T12:00:00.000Z')
   assert.equal(
@@ -973,6 +983,104 @@ test('Premium pricing and membership terms are validated and calendar-based', ()
     }).tier,
     'premium',
   )
+})
+
+test('listing pin upgrades charge and extend for the selected duration', async () => {
+  for (const { pinDays, amount } of [
+    { pinDays: 14, amount: 200 },
+    { pinDays: 30, amount: 400 },
+  ]) {
+    const owner = new ObjectId()
+    const listingId = new ObjectId()
+    const initialPinnedUntil = new Date(Date.now() + 60_000)
+    const listing = {
+      _id: listingId,
+      owner,
+      status: 'live',
+      pinnedUntil: initialPinnedUntil,
+    }
+    const user = { _id: owner, kyc: 'unverified' }
+    const wallet = { credits: 1000, crypto: 0, earnings: 0 }
+    const state = {}
+    const database = {
+      collection(name) {
+        if (name === 'users')
+          return { findOne: async () => user }
+        if (name === 'listings')
+          return {
+            findOne: async () => listing,
+            updateOne: async (_query, update) => {
+              Object.assign(listing, update.$set)
+              return { matchedCount: 1 }
+            },
+          }
+        if (name === 'balances')
+          return {
+            findOne: async () => wallet,
+            updateOne: async (_query, update) => {
+              if (update.$inc) {
+                state.debit = update.$inc
+                for (const [key, value] of Object.entries(update.$inc))
+                  wallet[key] += value
+              }
+              return { matchedCount: 1 }
+            },
+          }
+        if (name === 'ledger')
+          return {
+            insertOne: async (entry) => {
+              state.ledger = entry
+            },
+          }
+        return {}
+      },
+    }
+    const client = {
+      withSession: (callback) =>
+        callback({ withTransaction: (operation) => operation() }),
+    }
+    const app = express()
+    app.use(express.json())
+    app.use((req, _res, next) => {
+      req.user = user
+      next()
+    })
+    app.use(
+      '/api',
+      dealsRoutes(database, client, async () => ({ pinPrice: 200 }), async () => {}),
+    )
+    app.use((error, _req, res, _next) =>
+      res.status(error.status || 500).json({ error: error.message }),
+    )
+    const server = app.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${address.port}/api/wallet/upgrade`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'pin',
+            listing: listingId.toHexString(),
+            pinDays,
+          }),
+        },
+      )
+      assert.equal(response.status, 200)
+      assert.equal(state.debit.credits, -amount)
+      assert.equal(state.ledger.kind, 'pin')
+      assert.equal(
+        listing.pinnedUntil.getTime() - initialPinnedUntil.getTime(),
+        pinDays * 86400000,
+      )
+    } finally {
+      await new Promise((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      )
+    }
+  }
 })
 
 test('deal start requires terms acceptance and normalizes access email', () => {

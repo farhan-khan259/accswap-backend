@@ -117,6 +117,7 @@ export const walletUpgradeInput = z
     kind: z.enum(['pin', 'premium', 'reseller']),
     listing: z.string().optional(),
     months: premiumTerm.optional(),
+    pinDays: z.union([z.literal(14), z.literal(30)]).optional(),
   })
   .superRefine((input, context) => {
     if (input.kind === 'premium' && input.months === undefined)
@@ -1166,9 +1167,10 @@ export function dealsRoutes(db, client, settings, getThread) {
       if (input.kind !== 'pin' && !demo && user.kyc !== 'verified')
         throw bad('Verify your identity first.', 403)
       const months = input.kind === 'pin' ? undefined : input.months ?? 2
+      const pinDays = input.kind === 'pin' ? input.pinDays ?? 14 : undefined
       const amount =
         input.kind === 'pin'
-          ? config.pinPrice
+          ? config.pinPrice * (pinDays === 30 ? 2 : 1)
           : premiumPrice(config.resellerPrice, months)
       const funded = splitFee(await balance(db, user._id, session), amount)
       await ledger(
@@ -1185,7 +1187,7 @@ export function dealsRoutes(db, client, settings, getThread) {
           {
             $set: {
               pinnedUntil: new Date(
-                Math.max(Date.now(), +target.pinnedUntil || 0) + days(7),
+                Math.max(Date.now(), +target.pinnedUntil || 0) + days(pinDays),
               ),
             },
           },
