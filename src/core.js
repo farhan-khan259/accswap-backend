@@ -253,7 +253,7 @@ export const defaults = {
   enableCard: false,
   enableHeleket: true,
   enableChangeNow: true,
-  pinPrice: 500,
+  pinPrice: 200,
   resellerPrice: 600,
   refundPolicy:
     'If a seller cannot complete the transfer or the listing materially differs from what was agreed, open a dispute from your deal room. Support reviews the evidence before issuing a refund. Buyer cancellations are reviewed against the deal status.',

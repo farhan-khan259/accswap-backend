@@ -179,6 +179,12 @@ if (storedSiteSettings) {
       { $set: updatedSettings },
     )
 }
+if (storedSiteSettings?.pinPricingVersion !== 1) {
+  await db.collection('settings').updateOne(
+    { _id: 'site', pinPricingVersion: { $ne: 1 } },
+    { $set: { pinPrice: defaults.pinPrice, pinPricingVersion: 1 } },
+  )
+}
 if (storedSiteSettings?.premiumPricingVersion !== 1) {
   const premiumSettings = { premiumPricingVersion: 1 }
   if (storedSiteSettings?.resellerPrice === 500)
@@ -257,6 +263,7 @@ const settings = async () => {
   delete fields._id
   delete fields.platformConfigVersion
   delete fields.premiumPricingVersion
+  delete fields.pinPricingVersion
   delete fields.feePricingVersion
   delete fields.faqContentVersion
   delete fields.manualCryptoVersion
