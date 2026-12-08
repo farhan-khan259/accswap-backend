@@ -353,9 +353,30 @@ export function marketRoutes(db, settings) {
         },
         { $limit: 100 },
         {
+          $lookup: {
+            from: 'reviews', let: { sellerId: '$_id' },
+            pipeline: [
+              { $match: { $expr: { $eq: ['$seller', '$$sellerId'] } } },
+              { $group: { _id: null, count: { $sum: 1 }, average: { $avg: '$rating' } } },
+            ], as: 'reviewStats',
+          },
+        },
+        {
+          $lookup: {
+            from: 'listings', let: { sellerId: '$_id' },
+            pipeline: [
+              { $match: { status: 'live', $expr: { $eq: ['$owner', '$$sellerId'] } } },
+              { $sort: { createdAt: -1 } },
+              { $facet: { count: [{ $count: 'value' }], items: [{ $limit: 2 }, { $project: { title: 1, price: 1 } }] } },
+            ], as: 'listingStats',
+          },
+        },
+        {
           $project: {
             completed: 1,
             volume: 1,
+            reviewStats: 1,
+            listingStats: 1,
             'seller._id': 1,
             'seller.name': 1,
             'seller.username': 1,
