@@ -44,7 +44,10 @@ variables or commit them:
   `smtp://`; provide the Brevo SMTP login and SMTP key as the URL credentials,
   URL-encoding each credential if it contains reserved characters. The backend
   requires STARTTLS for this connection. The sender address must also be
-  authorized by the provider.
+  authorized by the provider. Account verification, password recovery, and
+  opted-in email notifications share a branded HTML and plain-text template.
+  The logo is embedded in each email, so recipients do not need access to the
+  frontend to load it.
 - `HELEKET_MERCHANT_ID` and `HELEKET_API_KEY`: Heleket merchant credentials.
   Keep both in the backend environment only. Heleket deposits are enabled by
   default and can be disabled in admin payment settings. The connector uses the

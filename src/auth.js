@@ -3,7 +3,7 @@ import { randomInt } from 'node:crypto'
 import rateLimit from 'express-rate-limit'
 import { ObjectId } from 'mongodb'
 import { z } from 'zod'
-import { mail } from './mail.js'
+import { mail, sendEmail } from './mail.js'
 import {
   bad,
   apiOrigin,
@@ -98,10 +98,10 @@ export function authRoutes(db, client) {
   const frontendRedirect = (path) => new URL(path, origin).toString()
   const emailVerificationRequired =
     env.EMAIL_VERIFICATION_REQUIRED !== 'false'
-  const send = (to, subject, body) => {
+  const send = (to, subject, content) => {
     if (!mail || !env.MAIL_FROM)
       throw bad('Email delivery is unavailable.', 503)
-    return mail.sendMail({ from: env.MAIL_FROM, to, subject, text: body })
+    return sendEmail({ to, subject, ...content })
   }
   async function signIn(res, user, redirect) {
     const token = code(32)
@@ -154,15 +154,21 @@ export function authRoutes(db, client) {
     })
     const url = new URL('/auth', origin)
     url.searchParams.set(kind === 'verify' ? 'verify' : 'reset', token)
+    const verification = kind === 'verify'
     await send(
       user.email,
-      kind === 'verify'
-        ? 'Verify your Accswap email'
-        : 'Reset your Accswap password',
-      'Your Accswap code is ' +
-        otp +
-        '. It expires in 15 minutes. You can also open this link:\n' +
-        url,
+      verification ? 'Verify your Accswap email' : 'Reset your Accswap password',
+      {
+        intro: verification
+          ? 'Welcome to Accswap. Confirm your email address to finish setting up your account.'
+          : 'We received a request to reset the password for your Accswap account.',
+        code: otp,
+        actionUrl: url.href,
+        actionLabel: verification ? 'Verify email address' : 'Reset password',
+        note: verification
+          ? 'Your code expires in 15 minutes and this link expires in 1 hour. If you did not create an Accswap account, you can safely ignore this email.'
+          : 'Your code expires in 15 minutes and this link expires in 1 hour. If you did not request a password reset, you can safely ignore this email; your password will remain unchanged.',
+      },
     )
   }
   async function login(req, res, staffOnly = false) {

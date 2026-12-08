@@ -40,6 +40,7 @@ import {
 } from '../src/services.js'
 import { authRoutes } from '../src/auth.js'
 import { adminRoutes } from '../src/admin.js'
+import { renderEmail } from '../src/mail.js'
 import { encryptCredentials, decryptCredentials } from '../src/credentials.js'
 import { displayAmount } from '../../frontend/src/preferences.js'
 
@@ -110,6 +111,31 @@ test('platform URLs are normalized and restricted to channel paths', () => {
     'http://instagram.com/sample',
   ])
     assert.throws(() => channelUrl(url, 'instagram'))
+})
+
+test('branded email template includes the logo, action, and safe escaped content', () => {
+  const rendered = renderEmail({
+    subject: 'Verify your Accswap email',
+    intro: 'Welcome <friend>.',
+    code: '12345678',
+    actionUrl: 'https://accswap.example/auth?verify=token',
+    actionLabel: 'Verify email address',
+    note: 'If this was not you, ignore this email.',
+  })
+  assert.match(rendered.html, /src="cid:accswap-logo"/)
+  assert.match(rendered.html, /Verify email address/)
+  assert.match(rendered.html, /Welcome &lt;friend&gt;\./)
+  assert.doesNotMatch(rendered.html, /Welcome <friend>/)
+  assert.match(rendered.text, /Your code: 12345678/)
+  assert.match(rendered.text, /https:\/\/accswap\.example\/auth\?verify=token/)
+  assert.throws(() =>
+    renderEmail({
+      subject: 'Unsafe action',
+      intro: 'Example',
+      actionUrl: 'javascript:alert(1)',
+      actionLabel: 'Continue',
+    }),
+  )
 })
 test('Apify profile lookups use the platform Actor and normalize live fields', async () => {
   const originalFetch = globalThis.fetch

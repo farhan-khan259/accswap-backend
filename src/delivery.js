@@ -4,7 +4,7 @@ import webPush from 'web-push'
 import { z } from 'zod'
 import { bad, code, date, digest, env, json, origin } from './core.js'
 import { signedIn } from './auth.js'
-import { mail } from './mail.js'
+import { mail, sendEmail } from './mail.js'
 
 const telegramReady = Boolean(
   env.TELEGRAM_BOT_TOKEN &&
@@ -240,12 +240,15 @@ export function startDelivery(db) {
         if (mail && pref.email && user.verified &&
             (kind === 'messages' || user.deliveryPreferences?.email === true))
           sent.push(
-            mail.sendMail({
-              from: env.MAIL_FROM,
+            sendEmail({
               to: user.email,
               subject: payload.title,
-              text: payload.body + '\n' + destination +
-                '\n\nManage email notifications: ' + new URL('/app/notifications/settings', origin).href,
+              intro: payload.body,
+              actionUrl: destination,
+              actionLabel: 'View update',
+              note: 'You’re receiving this because email notifications are enabled for your Accswap account.',
+              secondaryUrl: new URL('/app/notifications/settings', origin).href,
+              secondaryLabel: 'Manage notification settings',
             }),
           )
         if (pushReady && pref.push)
