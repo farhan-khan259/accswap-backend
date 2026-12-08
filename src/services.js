@@ -160,7 +160,7 @@ async function changeNowRequest(url, options) {
     console.error('ChangeNOW request returned HTTP error', response.status)
     if ([401, 403].includes(response.status))
       throw bad(
-        'ChangeNOW fixed-rate access is unavailable. Verify the partner API key and enable the required endpoints.',
+        'Crypto Pay is temporarily unavailable. Please choose another payment method.',
         503,
       )
     if (response.status === 400)
