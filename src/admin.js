@@ -60,6 +60,7 @@ const tables = {
   deals: {
     transactionId: 1,
     title: 1,
+    platform: 1,
     status: 1,
     price: 1,
     fee: 1,
@@ -370,6 +371,14 @@ export function adminRoutes(
       collection.countDocuments(filter),
     ])
     let items = rows
+    if (table === 'deals' && rows.some((row) => !row.platform && row.listing)) {
+      const listings = await db.collection('listings').find(
+        { _id: { $in: rows.filter((row) => !row.platform && row.listing).map((row) => row.listing) } },
+        { projection: { platform: 1 } },
+      ).toArray()
+      const platforms = new Map(listings.map((listing) => [String(listing._id), listing.platform]))
+      items = rows.map((row) => ({ ...row, platform: row.platform || platforms.get(String(row.listing)) }))
+    }
     if (table === 'payments' && rows.length) {
       const accounts = await users
         .find(
