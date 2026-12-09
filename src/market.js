@@ -571,6 +571,15 @@ export function marketRoutes(db, settings) {
         { avatar: req.params.id, blocked: { $ne: true } },
         { projection: { _id: 1 } },
       ))
+    const dealListing = !owner && !reviewer && !publicListing && !avatar && req.user &&
+      await listings.findOne(
+        { cover: req.params.id },
+        { projection: { _id: 1 } },
+      )
+    const dealParticipant = dealListing && await db.collection('deals').findOne(
+      { listing: dealListing._id, $or: [{ buyer: req.user._id }, { seller: req.user._id }] },
+      { projection: { _id: 1 } },
+    )
     const message =
       !owner &&
       !reviewer &&
@@ -594,6 +603,7 @@ export function marketRoutes(db, settings) {
       !reviewer &&
       !publicListing &&
       !avatar &&
+      !dealParticipant &&
       !participant
     )
       throw bad('Image not found.', 404)

@@ -113,14 +113,27 @@ export function chatRoutes(db, client, settings) {
       .collection('deals')
       .find(
         { _id: { $in: threadDealIds } },
-        { projection: { status: 1, releaseAt: 1 } },
+        { projection: { status: 1, releaseAt: 1, listing: 1 } },
       )
       .toArray()
+    const listingIds = dealRows.map((deal) => deal.listing).filter(Boolean)
+    const listingRows = listingIds.length
+      ? await db.collection('listings').find(
+          { _id: { $in: listingIds } },
+          { projection: { cover: 1, featureImage: 1 } },
+        ).toArray()
+      : []
+    const listingsById = new Map(listingRows.map((listing) => [String(listing._id), listing]))
+    const dealsById = new Map(dealRows.map((deal) => [String(deal._id), deal]))
     res.json(
       rows.map((row) => ({
         ...row,
         unreadCount: unreadByThread.get(String(row._id)) || 0,
-        dealStage: dealRows.find((deal) => same(deal._id, row.source))?.status,
+        dealStage: dealsById.get(String(row.source))?.status,
+        ...(row.kind === 'deal' ? {
+          listingImage: listingsById.get(String(dealsById.get(String(row.source))?.listing))?.cover || null,
+          listingFeatureImage: listingsById.get(String(dealsById.get(String(row.source))?.listing))?.featureImage || null,
+        } : {}),
         people: row.members
           .map((key) => members.find((user) => same(user._id, key)))
           .filter(Boolean)
