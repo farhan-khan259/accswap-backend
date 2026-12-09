@@ -716,6 +716,14 @@ export function dealsRoutes(db, client, settings, getThread) {
         session,
       )
       await deals.insertOne(row, { session })
+      if (getThread)
+        await getThread(
+          'deal',
+          row._id,
+          [row.buyer, row.seller],
+          row.title,
+          session,
+        )
       await listings.updateOne(
         { _id: listing._id },
         { $set: { status: 'reserved' } },

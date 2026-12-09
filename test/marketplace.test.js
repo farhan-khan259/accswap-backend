@@ -46,10 +46,100 @@ import {
 } from '../src/services.js'
 import { authRoutes } from '../src/auth.js'
 import { adminRoutes } from '../src/admin.js'
+import { chatRoutes } from '../src/chat.js'
 import { marketRoutes } from '../src/market.js'
 import { renderEmail, smtpTransportOptions } from '../src/mail.js'
 import { encryptCredentials, decryptCredentials } from '../src/credentials.js'
 import { displayAmount } from '../../frontend/src/preferences.js'
+
+test('seller chat inbox repairs membership on an existing deal thread', async () => {
+  const buyerId = new ObjectId()
+  const sellerId = new ObjectId()
+  const deal = {
+    _id: new ObjectId(),
+    buyer: buyerId,
+    seller: sellerId,
+    status: 'funded',
+    updatedAt: new Date(),
+  }
+  const thread = {
+    _id: new ObjectId(),
+    kind: 'deal',
+    source: deal._id,
+    members: [buyerId],
+    updatedAt: new Date(),
+  }
+  const cursor = (rows) => ({
+    sort() {
+      return this
+    },
+    limit() {
+      return this
+    },
+    async toArray() {
+      return rows
+    },
+  })
+  const database = {
+    collection(name) {
+      if (name === 'deals')
+        return { find: () => cursor([deal]) }
+      if (name === 'threads')
+        return {
+          find: ({ members } = {}) =>
+            cursor(
+              thread.members.some((member) => String(member) === String(members))
+                ? [thread]
+                : [],
+            ),
+          findOne: async () => null,
+          updateMany: async (filter, update) => {
+            if (
+              filter.kind === 'deal' &&
+              filter.source.$in.some((id) => String(id) === String(thread.source)) &&
+              !thread.members.some(
+                (member) => String(member) === String(filter.members.$ne),
+              )
+            )
+              thread.members.push(update.$addToSet.members)
+          },
+        }
+      if (name === 'users')
+        return {
+          find: () =>
+            cursor([
+              { _id: buyerId, name: 'Buyer', username: 'buyer' },
+              { _id: sellerId, name: 'Seller', username: 'seller' },
+            ]),
+        }
+      return {}
+    },
+  }
+  const app = express()
+  app.use(express.json())
+  app.use((req, _res, next) => {
+    req.user = { _id: sellerId }
+    next()
+  })
+  app.use('/api', chatRoutes(database, {}, async () => ({})).router)
+  app.use((error, _req, res, _next) =>
+    res.status(error.status || 500).json({ error: error.message }),
+  )
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/chat`)
+    assert.equal(response.status, 200)
+    const rows = await response.json()
+    assert.equal(rows[0]._id, thread._id.toString())
+    assert.ok(thread.members.some((member) => String(member) === String(sellerId)))
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    )
+  }
+})
 
 test('private deal credentials are encrypted and bound to their deal', () => {
   const previous = process.env.DEAL_CREDENTIALS_KEY
@@ -2090,6 +2180,12 @@ test(
     const deal = attempts.find((x) => x.status === 201).data
     assert.equal(deal.accessEmail, 'buyer@example.com')
     assert.ok(deal.termsAcceptedAt)
+    assert.ok(
+      ok(await seller('/chat')).some(
+        (thread) =>
+          thread.kind === 'deal' && String(thread.source) === String(deal._id),
+      ),
+    )
     assert.equal(ok(await buyer('/wallet')).balances.crypto, 14500)
     assert.equal(
       (
@@ -2137,6 +2233,16 @@ test(
     assert.equal(
       ok(await buyer('/chat/' + dealChat._id + '/messages')).at(-1)._id,
       staff._id,
+    )
+    assert.ok(
+      ok(await seller('/chat')).some(
+        (thread) => String(thread._id) === String(dealChat._id),
+      ),
+    )
+    assert.ok(
+      ok(await seller('/chat/' + dealChat._id + '/messages')).some(
+        (message) => String(message._id) === String(staff._id),
+      ),
     )
     assert.equal(staff.staff, true)
     const review = ok(

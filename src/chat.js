@@ -20,6 +20,7 @@ export function chatRoutes(db, client, settings) {
   const threads = db.collection('threads'),
     messages = db.collection('messages'),
     users = db.collection('users')
+  const deals = db.collection('deals')
   const events = new EventEmitter()
   events.setMaxListeners(0)
   const threadFor = (thread, user) =>
@@ -36,18 +37,37 @@ export function chatRoutes(db, client, settings) {
         $setOnInsert: {
           kind,
           source,
-          members,
           title,
           createdAt: date(),
           updatedAt: date(),
           seen: {},
         },
+        $addToSet: { members: { $each: members } },
       },
       { upsert: true, returnDocument: 'after', session },
     )
   }
   router.use('/chat', signedIn)
   router.get('/chat', async (req, res) => {
+    const participantDeals = await deals
+      .find(
+        { $or: [{ buyer: req.user._id }, { seller: req.user._id }] },
+        { projection: { _id: 1 } },
+      )
+      .sort({ updatedAt: -1 })
+      .limit(100)
+      .toArray()
+    const dealIds = participantDeals.map((deal) => deal._id)
+    if (dealIds.length) {
+      await threads.updateMany(
+        {
+          kind: 'deal',
+          source: { $in: dealIds },
+          members: { $ne: req.user._id },
+        },
+        { $addToSet: { members: req.user._id } },
+      )
+    }
     const recent = await threads
       .find({ members: req.user._id })
       .sort({ updatedAt: -1 })
@@ -63,13 +83,13 @@ export function chatRoutes(db, client, settings) {
     const members = await users
       .find({ _id: { $in: rows.flatMap((row) => row.members) } })
       .toArray()
-    const dealIds = rows
+    const threadDealIds = rows
       .filter((row) => row.kind === 'deal')
       .map((row) => row.source)
     const dealRows = await db
       .collection('deals')
       .find(
-        { _id: { $in: dealIds } },
+        { _id: { $in: threadDealIds } },
         { projection: { status: 1, releaseAt: 1 } },
       )
       .toArray()
