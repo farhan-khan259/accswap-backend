@@ -230,9 +230,11 @@ export function startDelivery(db) {
         // Keep private messages and transaction details within the authenticated app.
         const destination = new URL(row.href, origin).href
         const payload = {
-          title: kind === 'messages' ? 'New messages' : 'New Accswap update',
+          title: kind === 'messages'
+            ? 'You have a new message from Accswap'
+            : 'New Accswap update',
           body: kind === 'messages'
-            ? 'You have 1 new message on Accswap.'
+            ? 'Someone has sent you a new message. Open Accswap to reply.'
             : 'Sign in to view your latest activity.',
           url: destination,
         }
@@ -245,8 +247,10 @@ export function startDelivery(db) {
               subject: payload.title,
               intro: payload.body,
               actionUrl: destination,
-              actionLabel: 'View update',
-              note: 'You’re receiving this because email notifications are enabled for your Accswap account.',
+              actionLabel: kind === 'messages' ? 'Open messages' : 'View update',
+              note: kind === 'messages'
+                ? 'Your conversation stays private—open Accswap to safely view and reply.'
+                : 'You’re receiving this because email notifications are enabled for your Accswap account.',
               secondaryUrl: new URL('/app/notifications/settings', origin).href,
               secondaryLabel: 'Manage notification settings',
             }),

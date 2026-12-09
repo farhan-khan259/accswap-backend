@@ -80,6 +80,29 @@ export function chatRoutes(db, client, settings) {
     const rows = support
       ? [support, ...recent.filter((row) => !same(row._id, support._id))]
       : recent
+    // A thread's `seen` timestamp is per user, so calculate the exact number
+    // of messages received after that point for the inbox badge.
+    const unseen = rows.length && typeof messages.aggregate === 'function'
+      ? await messages
+          .aggregate([
+            {
+              $match: {
+                sender: { $ne: req.user._id },
+                $or: rows.map((row) => ({
+                  thread: row._id,
+                  createdAt: {
+                    $gt: row.seen?.[req.user._id] || new Date(0),
+                  },
+                })),
+              },
+            },
+            { $group: { _id: '$thread', count: { $sum: 1 } } },
+          ])
+          .toArray()
+      : []
+    const unreadByThread = new Map(
+      unseen.map((row) => [String(row._id), row.count]),
+    )
     const members = await users
       .find({ _id: { $in: rows.flatMap((row) => row.members) } })
       .toArray()
@@ -96,6 +119,7 @@ export function chatRoutes(db, client, settings) {
     res.json(
       rows.map((row) => ({
         ...row,
+        unreadCount: unreadByThread.get(String(row._id)) || 0,
         dealStage: dealRows.find((deal) => same(deal._id, row.source))?.status,
         people: row.members
           .map((key) => members.find((user) => same(user._id, key)))
