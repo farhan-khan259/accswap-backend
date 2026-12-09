@@ -1769,6 +1769,8 @@ test('admin support inbox lists support messages and accepts replies', async () 
     name: 'Customer',
     email: 'customer@example.test',
     role: 'user',
+    avatar: new ObjectId().toString(),
+    lastSeenAt: new Date(),
   }
   const thread = {
     _id: new ObjectId(),
@@ -1809,11 +1811,13 @@ test('admin support inbox lists support messages and accepts replies', async () 
         }
       if (name === 'users')
         return {
-          find: ({ _id }) =>
+          find: ({ _id }, { projection }) =>
             cursor(
               [admin, customer].filter((person) =>
                 _id.$in.some((member) => String(member) === String(person._id)),
-              ),
+              ).map((person) => Object.fromEntries(
+                Object.entries(person).filter(([field]) => field === '_id' || projection[field]),
+              )),
             ),
         }
       if (name === 'messages')
@@ -1852,7 +1856,10 @@ test('admin support inbox lists support messages and accepts replies', async () 
     const base = `http://127.0.0.1:${address.port}/api/admin/messages`
     const listed = await fetch(base)
     assert.equal(listed.status, 200)
-    assert.equal((await listed.json())[0].people[0].name, customer.name)
+    const listedCustomer = (await listed.json())[0].people[0]
+    assert.equal(listedCustomer.name, customer.name)
+    assert.equal(listedCustomer.avatar, customer.avatar)
+    assert.equal(listedCustomer.online, true)
 
     const history = await fetch(base + '/' + thread._id + '/messages')
     assert.equal(history.status, 200)

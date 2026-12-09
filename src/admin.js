@@ -9,6 +9,7 @@ import {
   id,
   json,
   money,
+  publicUser,
   requireClean,
   required,
   same,
@@ -159,16 +160,22 @@ export function adminRoutes(
       { _id: id(threadId), kind: 'support' },
       'Support conversation not found.',
     )
+  const supportPerson = (person) => ({
+    ...publicUser(person),
+    email: person.email,
+    role: person.role,
+  })
   const threadPeople = async (thread) => {
     const people = await users
       .find(
         { _id: { $in: thread.members } },
-        { projection: { name: 1, username: 1, email: 1, role: 1 } },
+        { projection: { name: 1, username: 1, email: 1, role: 1, avatar: 1, lastSeenAt: 1 } },
       )
       .toArray()
     return thread.members
       .map((member) => people.find((person) => same(person._id, member)))
       .filter(Boolean)
+      .map(supportPerson)
   }
   router.get('/messages', async (req, res) => {
     const rows = await threads
@@ -190,7 +197,7 @@ export function adminRoutes(
     const people = await users
       .find(
         { _id: { $in: rows.flatMap((row) => row.members) } },
-        { projection: { name: 1, username: 1, email: 1, role: 1 } },
+        { projection: { name: 1, username: 1, email: 1, role: 1, avatar: 1, lastSeenAt: 1 } },
       )
       .toArray()
     res.json(
@@ -199,7 +206,8 @@ export function adminRoutes(
         unreadCount: unread.get(String(row._id)) || 0,
         people: row.members
           .map((member) => people.find((person) => same(person._id, member)))
-          .filter(Boolean),
+          .filter(Boolean)
+          .map(supportPerson),
       })),
     )
   })
