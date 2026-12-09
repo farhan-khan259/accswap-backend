@@ -37,6 +37,7 @@ import {
   verifyHeleketSignature,
 } from './services.js'
 import { notify } from './market.js'
+import { nextTransactionId } from './transaction-id.js'
 
 export const buckets = ['credits', 'crypto', 'earnings']
 export const transact = (client, fn) =>
@@ -627,6 +628,7 @@ export function dealsRoutes(db, client, settings, getThread) {
     const input = json(dealStartInput, req.body)
     const config = await settings()
     const dealId = new ObjectId()
+    const transactionId = await nextTransactionId(db)
     const deal = await transact(client, async (session) => {
       const listing = await required(
         listings,
@@ -695,6 +697,7 @@ export function dealsRoutes(db, client, settings, getThread) {
       const createdAt = date()
       const row = {
         _id: dealId,
+        transactionId,
         listing: listing._id,
         buyer: req.user._id,
         seller: listing.owner,

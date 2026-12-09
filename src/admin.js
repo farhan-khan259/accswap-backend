@@ -58,6 +58,7 @@ const tables = {
     createdAt: 1,
   },
   deals: {
+    transactionId: 1,
     title: 1,
     status: 1,
     price: 1,
@@ -343,6 +344,10 @@ export function adminRoutes(
       filter.$or = fields.map((field) => ({
         [field]: { $regex: q, $options: 'i' },
       }))
+      if (table === 'deals' && /^#?\d+$/.test(req.query.q.trim())) {
+        const transactionId = Number(req.query.q.trim().replace(/^#/, ''))
+        if (Number.isSafeInteger(transactionId)) filter.$or.push({ transactionId })
+      }
     }
     const page = Math.min(100000, Math.max(1, cents(req.query.page, 1)))
     const collection = db.collection(table)

@@ -17,6 +17,7 @@ import { deliveryRoutes, startDelivery } from './delivery.js'
 import { marketRoutes } from './market.js'
 import { apifyReady, kycReady, youtubeReady } from './services.js'
 import { seed } from './seed.js'
+import { assignExistingTransactionIds } from './transaction-id.js'
 
 const client = new MongoClient(
   env.MONGODB_URI || 'mongodb://127.0.0.1:27017/accswap?replicaSet=rs0',
@@ -78,6 +79,7 @@ const indexes = {
     [{ expiresAt: 1 }, { expireAfterSeconds: 0 }],
   ],
   deals: [
+    [{ transactionId: 1 }, { unique: true, sparse: true }],
     [{ buyer: 1, createdAt: -1 }],
     [{ seller: 1, createdAt: -1 }],
     [{ status: 1, createdAt: -1 }],
@@ -120,6 +122,7 @@ await Promise.all(
 )
 await ensureAdmin(db)
 await seed(db)
+await assignExistingTransactionIds(db)
 const normalizeEnabledPlatforms = (platforms) => [
   ...new Set([
     ...platforms.map((value) => (value === 'telegram' ? 'tiktok' : value)),
