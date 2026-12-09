@@ -97,6 +97,11 @@ export function paymentAvailability(config) {
   }
 }
 const scope = (user) => ({ $or: [{ buyer: user }, { seller: user }] })
+const dealForParticipant = (deal, user) => {
+  if (!same(deal.seller, user)) return deal
+  const { accessEmail, ...visible } = deal
+  return visible
+}
 const rowId = (req) => id(req.params.id)
 const mode = z.literal('fastest')
 export const dealStartInput = z.object({
@@ -592,16 +597,19 @@ export function dealsRoutes(db, client, settings, getThread) {
   const users = db.collection('users')
   router.use(['/deals', '/wallet', '/invoices'], signedIn)
   router.get('/deals', async (req, res) => {
-    res.json(
-      await deals
-        .find(scope(req.user._id))
-        .sort({ createdAt: -1 })
-        .limit(100)
-        .toArray(),
-    )
+    const rows = await deals
+      .find(scope(req.user._id))
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .toArray()
+    res.json(rows.map((row) => dealForParticipant(row, req.user._id)))
   })
   router.get('/deals/:id', async (req, res) => {
-    res.json(await required(deals, { _id: rowId(req), ...scope(req.user._id) }))
+    const deal = await required(deals, {
+      _id: rowId(req),
+      ...scope(req.user._id),
+    })
+    res.json(dealForParticipant(deal, req.user._id))
   })
   router.post('/deals/:id/account-details', async (req, res) => {
     const input = json(z.object({ username: text(254), password: z.string().min(1).max(512), recovery: z.string().max(4000) }), req.body)
@@ -861,7 +869,7 @@ export function dealsRoutes(db, client, settings, getThread) {
       )
       return next
     })
-    res.json(row)
+    res.json(dealForParticipant(row, req.user._id))
   })
   router.get('/wallet', async (req, res) => {
     const user = req.user._id

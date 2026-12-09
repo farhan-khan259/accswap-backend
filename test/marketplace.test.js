@@ -141,6 +141,74 @@ test('seller chat inbox repairs membership on an existing deal thread', async ()
   }
 })
 
+test('deal access email is hidden from sellers but remains visible to buyers', async () => {
+  const buyerId = new ObjectId()
+  const sellerId = new ObjectId()
+  const deal = {
+    _id: new ObjectId(),
+    buyer: buyerId,
+    seller: sellerId,
+    accessEmail: 'buyer@example.com',
+    createdAt: new Date(),
+  }
+  const cursor = (rows) => ({
+    sort() {
+      return this
+    },
+    limit() {
+      return this
+    },
+    async toArray() {
+      return rows
+    },
+  })
+  const database = {
+    collection(name) {
+      if (name === 'deals')
+        return {
+          find: () => cursor([deal]),
+          findOne: async () => deal,
+        }
+      return {}
+    },
+  }
+  let userId = sellerId
+  const app = express()
+  app.use((req, _res, next) => {
+    req.user = { _id: userId }
+    next()
+  })
+  app.use('/api', dealsRoutes(database, {}, async () => ({})))
+  app.use((error, _req, res, _next) =>
+    res.status(error.status || 500).json({ error: error.message }),
+  )
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  try {
+    const sellerList = await fetch(`http://127.0.0.1:${address.port}/api/deals`)
+    assert.equal(sellerList.status, 200)
+    assert.equal(Object.hasOwn((await sellerList.json())[0], 'accessEmail'), false)
+
+    const sellerDetail = await fetch(
+      `http://127.0.0.1:${address.port}/api/deals/${deal._id}`,
+    )
+    assert.equal(sellerDetail.status, 200)
+    assert.equal(Object.hasOwn(await sellerDetail.json(), 'accessEmail'), false)
+
+    userId = buyerId
+    const buyerDetail = await fetch(
+      `http://127.0.0.1:${address.port}/api/deals/${deal._id}`,
+    )
+    assert.equal(buyerDetail.status, 200)
+    assert.equal((await buyerDetail.json()).accessEmail, 'buyer@example.com')
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    )
+  }
+})
+
 test('private deal credentials are encrypted and bound to their deal', () => {
   const previous = process.env.DEAL_CREDENTIALS_KEY
   process.env.DEAL_CREDENTIALS_KEY = '12'.repeat(32)
@@ -2180,6 +2248,14 @@ test(
     const deal = attempts.find((x) => x.status === 201).data
     assert.equal(deal.accessEmail, 'buyer@example.com')
     assert.ok(deal.termsAcceptedAt)
+    assert.equal(
+      ok(await buyer('/deals/' + deal._id)).accessEmail,
+      'buyer@example.com',
+    )
+    assert.equal(
+      Object.hasOwn(ok(await seller('/deals/' + deal._id)), 'accessEmail'),
+      false,
+    )
     assert.ok(
       ok(await seller('/chat')).some(
         (thread) =>
@@ -2196,7 +2272,10 @@ test(
       ).status,
       409,
     )
-    ok(await seller('/deals/' + deal._id + '/action', { action: 'sent' }))
+    const sellerAction = ok(
+      await seller('/deals/' + deal._id + '/action', { action: 'sent' }),
+    )
+    assert.equal(Object.hasOwn(sellerAction, 'accessEmail'), false)
     ok(await buyer('/deals/' + deal._id + '/action', { action: 'confirm' }))
     ok(
       await buyer('/deals/' + deal._id + '/action', {
