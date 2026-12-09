@@ -168,6 +168,24 @@ export function chatRoutes(db, client, settings) {
       ),
     )
   })
+  router.get('/chat/events/inbox', async (req, res) => {
+    res.set({
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
+    }).flushHeaders()
+    res.write('retry: 2000\n\n')
+    const key = 'inbox:' + req.user._id
+    const send = () => res.write('data: update\n\n')
+    const timer = setInterval(() => res.write(': keepalive\n\n'), 15000)
+    const expire = setTimeout(() => res.end(), 60000)
+    events.on(key, send)
+    res.on('close', () => {
+      clearInterval(timer)
+      clearTimeout(expire)
+      events.off(key, send)
+    })
+  })
   router.get('/chat/:id', async (req, res) => {
     const thread = await threadFor(req.params.id, req.user._id)
     const people = await users.find({ _id: { $in: thread.members } }).toArray()
@@ -265,6 +283,7 @@ export function chatRoutes(db, client, settings) {
       }
     })
     events.emit(String(thread._id))
+    for (const member of thread.members) events.emit('inbox:' + member)
     return message
   }
   async function sendDealMessage(deal, sender, body) {

@@ -168,12 +168,23 @@ export function adminRoutes(
       .map((member) => people.find((person) => same(person._id, member)))
       .filter(Boolean)
   }
-  router.get('/messages', async (_req, res) => {
+  router.get('/messages', async (req, res) => {
     const rows = await threads
       .find({ kind: 'support' })
       .sort({ updatedAt: -1 })
       .limit(100)
       .toArray()
+    const unseen = rows.length && typeof messages.aggregate === 'function'
+      ? await messages.aggregate([
+          { $match: { staff: { $ne: true }, $or: rows.map((row) => ({
+            thread: row._id,
+            sender: { $ne: row.source },
+            createdAt: { $gt: row.seen?.[req.user._id] || new Date(0) },
+          })) } },
+          { $group: { _id: '$thread', count: { $sum: 1 } } },
+        ]).toArray()
+      : []
+    const unread = new Map(unseen.map((row) => [String(row._id), row.count]))
     const people = await users
       .find(
         { _id: { $in: rows.flatMap((row) => row.members) } },
@@ -183,6 +194,7 @@ export function adminRoutes(
     res.json(
       rows.map((row) => ({
         ...row,
+        unreadCount: unread.get(String(row._id)) || 0,
         people: row.members
           .map((member) => people.find((person) => same(person._id, member)))
           .filter(Boolean),
