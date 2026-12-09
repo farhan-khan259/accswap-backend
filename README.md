@@ -88,3 +88,15 @@ provider notifications. Restart the backend after changing environment values.
 OAuth sign-in requires both Google credentials. Email verification requires
 working SMTP settings and a sender address; if email is intentionally not being
 used, set `EMAIL_VERIFICATION_REQUIRED=false`.
+
+For Google sign-in, use the client ID and secret from the same Google OAuth
+**Web application** client. Add the frontend HTTPS origin as an authorized
+JavaScript origin, and add exactly
+`<API_ORIGIN>/api/auth/google/callback` as an authorized redirect URI. Google’s
+`Error 401: invalid_client` / “The OAuth client was not found” means the
+configured client ID is missing, invalid, or belongs to a deleted client;
+correct the backend environment values and redeploy the API.
+
+If signup reports an email delivery error, verify the Brevo SMTP login, SMTP
+key, and verified `MAIL_FROM` sender in the backend environment, then retry
+with **Resend verification**. A failed delivery no longer blocks that retry.

@@ -131,6 +131,7 @@ export function authRoutes(db, client) {
     if (recent) return
     const token = code(32)
     const otp = String(randomInt(0, 100000000)).padStart(8, '0')
+    const hashedOtp = await hashPassword(otp)
     const now = date()
     await tokens.updateOne(
       { _id: otpId },
@@ -139,7 +140,7 @@ export function authRoutes(db, client) {
           kind,
           user: user._id,
           attempts: 0,
-          secret: await hashPassword(otp),
+          secret: hashedOtp,
           issuedAt: now,
           expiresAt: new Date(+now + 900000),
         },
@@ -155,21 +156,31 @@ export function authRoutes(db, client) {
     const url = new URL('/auth', origin)
     url.searchParams.set(kind === 'verify' ? 'verify' : 'reset', token)
     const verification = kind === 'verify'
-    await send(
-      user.email,
-      verification ? 'Verify your Accswap email' : 'Reset your Accswap password',
-      {
-        intro: verification
-          ? 'Welcome to Accswap. Confirm your email address to finish setting up your account.'
-          : 'We received a request to reset the password for your Accswap account.',
-        code: otp,
-        actionUrl: url.href,
-        actionLabel: verification ? 'Verify email address' : 'Reset password',
-        note: verification
-          ? 'Your code expires in 15 minutes and this link expires in 1 hour. If you did not create an Accswap account, you can safely ignore this email.'
-          : 'Your code expires in 15 minutes and this link expires in 1 hour. If you did not request a password reset, you can safely ignore this email; your password will remain unchanged.',
-      },
-    )
+    try {
+      await send(
+        user.email,
+        verification
+          ? 'Verify your Accswap email'
+          : 'Reset your Accswap password',
+        {
+          intro: verification
+            ? 'Welcome to Accswap. Confirm your email address to finish setting up your account.'
+            : 'We received a request to reset the password for your Accswap account.',
+          code: otp,
+          actionUrl: url.href,
+          actionLabel: verification ? 'Verify email address' : 'Reset password',
+          note: verification
+            ? 'Your code expires in 15 minutes and this link expires in 1 hour. If you did not create an Accswap account, you can safely ignore this email.'
+            : 'Your code expires in 15 minutes and this link expires in 1 hour. If you did not request a password reset, you can safely ignore this email; your password will remain unchanged.',
+        },
+      )
+    } catch (error) {
+      await Promise.all([
+        tokens.deleteOne({ _id: otpId, secret: hashedOtp }),
+        tokens.deleteOne({ _id: digest(token) }),
+      ])
+      throw error
+    }
   }
   async function login(req, res, staffOnly = false) {
     const input = json(
