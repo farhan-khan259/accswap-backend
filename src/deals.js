@@ -617,7 +617,7 @@ export function dealsRoutes(db, client, settings, getThread) {
     const dealId = rowId(req)
     const encrypted = encryptCredentials(input, dealId)
     await transact(client, async (session) => {
-      const deal = await required(deals, { _id: dealId, seller: req.user._id, status: 'funded', platform: { $in: ['tiktok', 'instagram'] } }, 'Deal not available for account details.', { session })
+      const deal = await required(deals, { _id: dealId, seller: req.user._id, status: 'funded', sellerAcceptedAt: { $exists: true }, platform: { $in: ['tiktok', 'instagram'] } }, 'Accept the deal before submitting account details.', { session })
       const updated = await deals.updateOne({ _id: deal._id, status: 'funded', accountDetailsSubmittedAt: { $exists: false } }, { $set: { accountDetailsSubmittedAt: date() } }, { session })
       if (!updated.modifiedCount) throw bad('Account details have already been submitted.', 409)
       await db.collection('deal_credentials').insertOne({ _id: deal._id, ...encrypted, createdAt: date() }, { session })
@@ -803,7 +803,7 @@ export function dealsRoutes(db, client, settings, getThread) {
   router.post('/deals/:id/action', async (req, res) => {
     const input = json(
       z.object({
-        action: z.enum(['sent', 'confirm', 'dispute']),
+        action: z.enum(['accept', 'decline', 'sent', 'confirm', 'dispute']),
         note: text(900, 0).optional(),
       }),
       req.body,
@@ -818,13 +818,31 @@ export function dealsRoutes(db, client, settings, getThread) {
         { session },
       )
       const status = {
+        accept: 'funded',
+        decline: 'refunded',
         sent: 'transferring',
         confirm: 'confirmed',
         dispute: 'disputed',
       }[input.action]
       let extra = {}
+      if (['accept', 'decline'].includes(input.action)) {
+        if (deal.status !== 'funded' || !same(user, deal.seller) || deal.sellerAcceptedAt)
+          throw bad('Only the seller can accept or decline a pending deal.', 409)
+        if (input.action === 'accept') extra = { sellerAcceptedAt: date() }
+        else {
+          if (deal.funded.credits || deal.funded.crypto)
+            await ledger(db, deal.buyer, deal.funded, 'deal_refund', deal._id, session)
+          await db.collection('deal_credentials').deleteOne({ _id: deal._id }, { session })
+          const seller = await users.findOne({ _id: deal.seller }, { session, projection: { blocked: 1 } })
+          await listings.updateOne(
+            { _id: deal.listing, status: 'reserved' },
+            { $set: { status: seller && !seller.blocked ? 'live' : 'hidden' } },
+            { session },
+          )
+        }
+      }
       if (input.action === 'sent') {
-        if (deal.status !== 'funded' || !same(user, deal.seller))
+        if (deal.status !== 'funded' || !same(user, deal.seller) || !deal.sellerAcceptedAt)
           throw bad('Only the seller can report a transfer at this stage.', 409)
         extra = {
           releaseAt: new Date(
@@ -853,7 +871,7 @@ export function dealsRoutes(db, client, settings, getThread) {
           $set: { status, ...extra, updatedAt: date() },
           $push: {
             timeline: {
-              status,
+              status: input.action === 'accept' ? 'accepted' : status,
               at: date(),
               actor: user,
               note: input.note || '',
@@ -865,7 +883,7 @@ export function dealsRoutes(db, client, settings, getThread) {
       await notify(
         db,
         same(user, deal.buyer) ? deal.seller : deal.buyer,
-        'Deal ' + status,
+        input.action === 'accept' ? 'Deal accepted' : input.action === 'decline' ? 'Deal declined and refunded' : 'Deal ' + status,
         deal.title,
         '/app/deals/' + dealId,
         session,
