@@ -202,7 +202,7 @@ export const settingsSchema = z.object({
     .string()
     .regex(/^[a-f\d]{24}$/i)
     .nullable(),
-  categories: z.array(text(30)).min(1).max(24),
+  categories: z.array(text(30)).min(1).max(100),
   fees: z.object({
     standard: z.number().min(0).max(30),
     verified: z.number().min(0).max(30),
@@ -222,6 +222,11 @@ export const settingsSchema = z.object({
   privacy: text(4000),
   faqs: z.array(z.object({ question: text(140), answer: text(650) })).max(15),
 })
+export const additionalTopics = [
+  'Animation & Anime', 'Luxury', 'Fitness', 'Fashion & Style', 'Car',
+  'Pets', 'News', 'Art & Design', 'DIY Crafts', 'Fishing', 'Kids Entertainment',
+]
+
 export const defaults = {
   siteName: 'Accswap',
   headline: 'Find a creator account worth building on.',
@@ -245,6 +250,7 @@ export const defaults = {
     'Music',
     'Outdoors',
     'Technology',
+    ...additionalTopics,
   ],
   fees: { standard: 6, verified: 5, premium: 3, minimum: 100 },
   holdDays: 7,

@@ -11,7 +11,7 @@ import { accountRoutes } from './account.js'
 import { adminRoutes } from './admin.js'
 import { authentication, authRoutes, ensureAdmin, googleReady } from './auth.js'
 import { chatRoutes } from './chat.js'
-import { bad, defaults, demo, env, origin } from './core.js'
+import { additionalTopics, bad, defaults, demo, env, origin } from './core.js'
 import { dealsRoutes, paymentAvailability } from './deals.js'
 import { deliveryRoutes, startDelivery } from './delivery.js'
 import { marketRoutes } from './market.js'
@@ -131,6 +131,14 @@ const normalizeEnabledPlatforms = (platforms) => [
 ]
 const storedSiteSettings = await db.collection('settings').findOne({ _id: 'site' })
 if (storedSiteSettings) {
+  await db.collection('settings').updateOne(
+    { _id: 'site', categories: { $exists: false } },
+    { $set: { categories: defaults.categories } },
+  )
+  await db.collection('settings').updateOne(
+    { _id: 'site', topicsVersion: { $ne: 1 } },
+    { $addToSet: { categories: { $each: additionalTopics } }, $set: { topicsVersion: 1 } },
+  )
   if (storedSiteSettings.heleketEnabledVersion !== 1)
     await db.collection('settings').updateOne(
       { _id: 'site' },
