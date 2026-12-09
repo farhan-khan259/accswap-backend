@@ -47,7 +47,7 @@ import {
 import { authRoutes } from '../src/auth.js'
 import { adminRoutes } from '../src/admin.js'
 import { chatRoutes } from '../src/chat.js'
-import { marketRoutes } from '../src/market.js'
+import { listingCreatedYear, marketRoutes } from '../src/market.js'
 import { renderEmail, smtpTransportOptions } from '../src/mail.js'
 import { encryptCredentials, decryptCredentials } from '../src/credentials.js'
 import { displayAmount } from '../../frontend/src/preferences.js'
@@ -207,6 +207,12 @@ test('deal access email is hidden from sellers but remains visible to buyers', a
       server.close((error) => (error ? reject(error) : resolve())),
     )
   }
+})
+
+test('listing created year accepts a calendar year such as 2020', () => {
+  assert.equal(listingCreatedYear.parse(2020), 2020)
+  assert.throws(() => listingCreatedYear.parse(new Date().getFullYear() + 1))
+  assert.throws(() => listingCreatedYear.parse(1899))
 })
 
 test('private deal credentials are encrypted and bound to their deal', () => {

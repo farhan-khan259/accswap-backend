@@ -58,8 +58,15 @@ const assetFields = z.object({
     .regex(/^(?:[A-Z]{2})?$/)
     .optional(),
   channelAge: z.number().int().min(0).max(600).optional(),
+  createdYear: z
+    .number()
+    .int()
+    .min(1900)
+    .max(new Date().getFullYear())
+    .optional(),
   notifyListingUpdates: z.boolean().optional(),
 })
+export const listingCreatedYear = assetFields.shape.createdYear
 const listProjection = {
   owner: 1,
   platform: 1,
@@ -78,6 +85,8 @@ const listProjection = {
   bumpedUntil: 1,
   status: 1,
   createdAt: 1,
+  channelAge: 1,
+  createdYear: 1,
   verifiedAt: 1,
 }
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
