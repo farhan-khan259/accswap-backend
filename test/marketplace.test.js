@@ -1286,6 +1286,45 @@ test('prices display in USD and OAuth redirects stay local', () => {
   ])
     assert.equal(oauthDestination(value), '/app')
 })
+test('profile lookup attempts are not capped per account', async () => {
+  const app = express()
+  app.use(express.json())
+  app.use((req, _res, next) => {
+    req.user = { _id: 'lookup-test-user' }
+    next()
+  })
+  app.use('/api', marketRoutes({ collection: () => ({}) }, async () => ({})))
+  app.use((error, _req, res, _next) =>
+    res.status(error.status || 500).json({ error: error.message }),
+  )
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  try {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const response = await fetch(
+        `http://127.0.0.1:${address.port}/api/lookup`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: 'https://example.com/@creator',
+            platform: 'tiktok',
+          }),
+        },
+      )
+      assert.equal(response.status, 400)
+      assert.equal(
+        (await response.json()).error,
+        'Use the public channel or profile URL for this platform.',
+      )
+    }
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    )
+  }
+})
 test('manual deposits validate BEP20, TRC20 and Bitcoin receiving addresses', () => {
   assert.equal(
     isBep20Address('0x9Ee4ed8B612884dAd8dFc557C445C0D6b17218eF'),

@@ -1,5 +1,4 @@
 import { Router } from 'express'
-import rateLimit from 'express-rate-limit'
 import { ObjectId } from 'mongodb'
 import multer from 'multer'
 import { z } from 'zod'
@@ -138,12 +137,6 @@ export function notify(db, user, title, body, href, session) {
 
 export function marketRoutes(db, settings) {
   const router = Router()
-  const profileLookupLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: 8,
-    keyGenerator: (req) => String(req.user._id),
-    message: { error: 'Profile lookup limit reached. Try again later.' },
-  })
   const listings = db.collection('listings')
   const users = db.collection('users')
   const media = db.collection('media')
@@ -643,7 +636,7 @@ export function marketRoutes(db, settings) {
     })
     res.status(201).json({ _id: result.insertedId })
   })
-  router.post('/lookup', signedIn, profileLookupLimiter, async (req, res) => {
+  router.post('/lookup', signedIn, async (req, res) => {
     const input = json(
       z.object({
         url: z.string().max(500),
@@ -672,7 +665,6 @@ export function marketRoutes(db, settings) {
   router.post(
     '/my/listings/:id/verify-profile',
     signedIn,
-    profileLookupLimiter,
     async (req, res) => {
       const input = json(z.object({ url: z.string().max(500) }), req.body)
       const listing = await required(listings, {
@@ -814,7 +806,6 @@ export function marketRoutes(db, settings) {
   router.put(
     '/my/listings/:id',
     signedIn,
-    profileLookupLimiter,
     async (req, res) => {
       const input = json(assetFields, req.body)
       const config = await settings()
