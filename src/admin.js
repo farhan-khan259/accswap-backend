@@ -388,6 +388,14 @@ export function adminRoutes(
       const platforms = new Map(listings.map((listing) => [String(listing._id), listing.platform]))
       items = rows.map((row) => ({ ...row, platform: row.platform || platforms.get(String(row.listing)) }))
     }
+    if (table === 'deals' && req.user.role === 'admin' && items.length) {
+      const accounts = await users.find(
+        { _id: { $in: items.flatMap((row) => [row.buyer, row.seller]).filter(Boolean) } },
+        { projection: { email: 1 } },
+      ).toArray()
+      const emails = new Map(accounts.map((account) => [String(account._id), account.email]))
+      items = items.map((row) => ({ ...row, buyerAccountEmail: emails.get(String(row.buyer)), sellerAccountEmail: emails.get(String(row.seller)) }))
+    }
     if (table === 'payments' && rows.length) {
       const accounts = await users
         .find(
