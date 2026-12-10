@@ -489,9 +489,14 @@ export function marketRoutes(db, settings) {
           .next(),
         db
           .collection('reviews')
-          .find({ seller: seller._id }, { projection: { buyer: 0, deal: 0 } })
-          .sort({ createdAt: -1 })
-          .limit(20)
+          .aggregate([
+            { $match: { seller: seller._id } },
+            { $sort: { createdAt: -1 } },
+            { $limit: 20 },
+            { $lookup: { from: 'deals', localField: 'deal', foreignField: '_id', as: 'matchedDeal' } },
+            { $set: { amount: { $arrayElemAt: ['$matchedDeal.price', 0] } } },
+            { $project: { buyer: 0, deal: 0, matchedDeal: 0 } },
+          ])
           .toArray(),
       ])
     const platformCounts = Object.fromEntries(

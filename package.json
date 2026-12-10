@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --env-file-if-exists=.env --watch src/server.js",
-    "start": "node --env-file-if-exists=.env src/server.js",
+    "dev": "node init && node --env-file-if-exists=.env --watch src/server.js",
+    "start": "node init && node --env-file-if-exists=.env src/server.js",
     "verify:email": "node --env-file-if-exists=.env src/verify-email.js",
     "diagnose:changenow": "node --env-file-if-exists=.env src/diagnose-changenow.js",
     "test": "node --test"
