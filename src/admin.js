@@ -65,6 +65,7 @@ const tables = {
     status: 1,
     price: 1,
     fee: 1,
+    funded: 1,
     mode: 1,
     buyer: 1,
     seller: 1,

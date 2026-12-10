@@ -162,7 +162,8 @@ export async function resolveDeal(
       const status = action === 'secure' ? 'account_secured' : 'seven_day_hold'
       const entry = { status, at: date(), actor, note }
       const extra = action === 'start_hold' ? { releaseAt: new Date(Date.now() + days(7)) } : {}
-      await deals.updateOne({ _id: deal._id, status: 'funded' }, { $set: { status, ...extra, updatedAt: date() }, $push: { timeline: entry } }, { session })
+      const changed = await deals.updateOne({ _id: deal._id, status: 'funded' }, { $set: { status, ...extra, updatedAt: date() }, $push: { timeline: entry } }, { session })
+      if (!changed.modifiedCount) throw bad('This deal has already changed. Refresh and try again.', 409)
       for (const user of [deal.buyer, deal.seller])
         await notify(db, user, 'Deal ' + status, deal.title, '/app/deals/' + deal._id, session)
       await db.collection('audit').insertOne({ actor, action: 'deal.' + action, target: deal._id, createdAt: date() }, { session })
@@ -202,11 +203,12 @@ export async function resolveDeal(
       resume: deal.previousStatus,
     }[action]
     const entry = { status, at: date(), actor, note }
-    await deals.updateOne(
-      { _id: deal._id },
+    const changed = await deals.updateOne(
+      { _id: deal._id, status: deal.status },
       { $set: { status, updatedAt: date() }, $push: { timeline: entry } },
       { session },
     )
+    if (!changed.modifiedCount) throw bad('This deal has already changed. Refresh and try again.', 409)
     if (action !== 'resume') {
       await db.collection('deal_credentials').deleteOne({ _id: deal._id }, { session })
       const seller =

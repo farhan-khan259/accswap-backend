@@ -21,6 +21,7 @@ import {
 import {
   dealsRoutes,
   canReleaseDeal,
+  resolveDeal,
   dealStartInput,
   creditHeleketPayment,
   fundDeal,
@@ -31,6 +32,33 @@ import {
   splitFee,
   walletUpgradeInput,
 } from '../src/deals.js'
+
+test('admin refund restores original wallet buckets once and closes the deal', async () => {
+  const buyer = new ObjectId(), seller = new ObjectId(), dealId = new ObjectId(), listingId = new ObjectId()
+  const deal = { _id: dealId, buyer, seller, listing: listingId, status: 'seven_day_hold', platform: 'youtube', title: 'Channel', funded: { credits: 100, crypto: 2000 }, timeline: [] }
+  const state = { balance: { credits: 0, crypto: 0, earnings: 0 }, ledger: [], listing: 'reserved', notices: [] }
+  const db = { collection(name) {
+    if (name === 'deals') return {
+      findOne: async () => ({ ...deal }),
+      updateOne: async (filter, update) => { if (filter.status !== deal.status) return { modifiedCount: 0 }; Object.assign(deal, update.$set); deal.timeline.push(update.$push.timeline); return { modifiedCount: 1 } },
+    }
+    if (name === 'balances') return { updateOne: async (_filter, update) => { for (const [key, value] of Object.entries(update.$inc || {})) state.balance[key] += value; return { matchedCount: 1 } } }
+    if (name === 'ledger') return { insertOne: async (entry) => { state.ledger.push(entry) } }
+    if (name === 'listings') return { updateOne: async (_filter, update) => { state.listing = update.$set.status } }
+    if (name === 'users') return { findOne: async () => ({ _id: seller, blocked: false }) }
+    if (name === 'deal_credentials') return { deleteOne: async () => ({}) }
+    if (name === 'notifications') return { insertOne: async (entry) => { state.notices.push(entry) } }
+    return { insertOne: async () => ({}) }
+  } }
+  const client = { withSession: (callback) => callback({ withTransaction: (operation) => operation() }) }
+  await resolveDeal(db, client, dealId, 'refund', new ObjectId(), 'Refund approved')
+  assert.deepEqual(state.balance, { credits: 100, crypto: 2000, earnings: 0 })
+  assert.equal(deal.status, 'refunded')
+  assert.equal(state.listing, 'live')
+  assert.equal(state.notices.length, 2)
+  await assert.rejects(resolveDeal(db, client, dealId, 'refund', new ObjectId(), 'Refund again'), /already closed/)
+  assert.equal(state.ledger.length, 1)
+})
 
 test('escrow release requires the correct platform stage and elapsed YouTube hold', () => {
   const now = new Date('2026-01-08T00:00:00Z')
