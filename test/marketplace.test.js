@@ -20,6 +20,7 @@ import {
 } from '../src/core.js'
 import {
   dealsRoutes,
+  canReleaseDeal,
   dealStartInput,
   creditHeleketPayment,
   fundDeal,
@@ -30,6 +31,20 @@ import {
   splitFee,
   walletUpgradeInput,
 } from '../src/deals.js'
+
+test('escrow release requires the correct platform stage and elapsed YouTube hold', () => {
+  const now = new Date('2026-01-08T00:00:00Z')
+  const youtube = { escrowWorkflow: 2, platform: 'youtube', status: 'seven_day_hold', releaseAt: new Date('2026-01-08T00:00:01Z') }
+  assert.equal(canReleaseDeal(youtube, now), false)
+  assert.equal(canReleaseDeal({ ...youtube, releaseAt: now }, now), true)
+  assert.equal(canReleaseDeal({ ...youtube, releaseAt: 'invalid' }, now), false)
+  assert.equal(canReleaseDeal({ ...youtube, status: 'payment_received' }, now), false)
+  for (const platform of ['facebook', 'instagram', 'tiktok']) {
+    assert.equal(canReleaseDeal({ escrowWorkflow: 2, platform, status: 'account_secured' }, now), false)
+    assert.equal(canReleaseDeal({ escrowWorkflow: 2, platform, status: 'payment_received' }, now), true)
+  }
+  assert.equal(canReleaseDeal({ platform: 'youtube', status: 'confirmed', releaseAt: now }, now), true)
+})
 import { oauthDestination } from '../src/auth.js'
 import {
   apifyProfile,

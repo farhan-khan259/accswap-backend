@@ -135,6 +135,15 @@ export const walletUpgradeInput = z
   })
 const reviewReason = text(900, 5)
 
+export function canReleaseDeal(deal, now = date()) {
+  const releaseTime = new Date(deal.releaseAt).getTime()
+  if (!deal.escrowWorkflow && deal.status === 'confirmed')
+    return Boolean(deal.releaseAt) && Number.isFinite(releaseTime) && releaseTime <= now.getTime()
+  if (deal.platform === 'youtube')
+    return deal.status === 'seven_day_hold' && Boolean(deal.releaseAt) && Number.isFinite(releaseTime) && releaseTime <= now.getTime()
+  return ['instagram', 'tiktok', 'facebook'].includes(deal.platform) && deal.status === 'payment_received'
+}
+
 export async function resolveDeal(
   db,
   client,
@@ -147,9 +156,21 @@ export async function resolveDeal(
   const listings = db.collection('listings')
   return transact(client, async (session) => {
     const deal = await required(deals, { _id: dealId }, undefined, { session })
+    if (action === 'secure' || action === 'start_hold') {
+      if (deal.status !== 'funded' || (action === 'start_hold' ? deal.platform !== 'youtube' : !['instagram', 'tiktok', 'facebook'].includes(deal.platform)))
+        throw bad('This action is not available for this deal.', 409)
+      const status = action === 'secure' ? 'account_secured' : 'seven_day_hold'
+      const entry = { status, at: date(), actor, note }
+      const extra = action === 'start_hold' ? { releaseAt: new Date(Date.now() + days(7)) } : {}
+      await deals.updateOne({ _id: deal._id, status: 'funded' }, { $set: { status, ...extra, updatedAt: date() }, $push: { timeline: entry } }, { session })
+      for (const user of [deal.buyer, deal.seller])
+        await notify(db, user, 'Deal ' + status, deal.title, '/app/deals/' + deal._id, session)
+      await db.collection('audit').insertOne({ actor, action: 'deal.' + action, target: deal._id, createdAt: date() }, { session })
+      return { ...deal, ...extra, status, timeline: [...deal.timeline, entry] }
+    }
     if (action === 'release') {
-      if (deal.status !== 'confirmed' || new Date(deal.releaseAt) > date())
-        throw bad('Buyer confirmation and the review period are required.', 409)
+      if (!canReleaseDeal(deal))
+        throw bad('The required payment and transfer steps must be completed first.', 409)
       if (deal.mode === 'fastest' && deal.platform === 'youtube')
         await ledger(
           db,
@@ -218,6 +239,13 @@ export async function resolveDeal(
         '/app/deals/' + deal._id,
         session,
       )
+    if (action === 'release' && deal.platform === 'youtube') {
+      for (const user of [deal.buyer, deal.seller])
+        await db.collection('notifications').insertOne({
+          user, title: 'Escrow Receipt', body: 'Your YouTube escrow deal is complete.',
+          href: '/app/deals/' + deal._id, createdAt: date(), read: false, escrowReceipt: true,
+        }, { session })
+    }
     await db.collection('audit').insertOne(
       {
         actor,
@@ -713,6 +741,7 @@ export function dealsRoutes(db, client, settings, getThread) {
         termsAcceptedAt: createdAt,
         funded,
         holdDays: config.holdDays,
+        escrowWorkflow: 2,
         status: 'funded',
         createdAt,
         updatedAt: createdAt,
@@ -803,7 +832,7 @@ export function dealsRoutes(db, client, settings, getThread) {
   router.post('/deals/:id/action', async (req, res) => {
     const input = json(
       z.object({
-        action: z.enum(['accept', 'decline', 'sent', 'confirm', 'dispute']),
+        action: z.enum(['accept', 'decline', 'sent', 'confirm', 'payment_sent', 'payment_received', 'dispute']),
         note: text(900, 0).optional(),
       }),
       req.body,
@@ -820,6 +849,8 @@ export function dealsRoutes(db, client, settings, getThread) {
       const status = {
         accept: 'funded',
         decline: 'refunded',
+        payment_sent: 'payment_sent',
+        payment_received: 'payment_received',
         sent: 'transferring',
         confirm: 'confirmed',
         dispute: 'disputed',
@@ -841,26 +872,25 @@ export function dealsRoutes(db, client, settings, getThread) {
           )
         }
       }
+      if (input.action === 'payment_sent') {
+        if (deal.platform === 'youtube' || deal.status !== 'account_secured' || !same(user, deal.buyer))
+          throw bad('Only the buyer can mark direct payment sent after the account is secured.', 409)
+      }
+      if (input.action === 'payment_received') {
+        if (deal.platform === 'youtube' || deal.status !== 'payment_sent' || !same(user, deal.seller))
+          throw bad('Only the seller can confirm receipt after the buyer marks payment sent.', 409)
+      }
       if (input.action === 'sent') {
-        if (deal.status !== 'funded' || !same(user, deal.seller) || !deal.sellerAcceptedAt)
-          throw bad('Only the seller can report a transfer at this stage.', 409)
-        extra = {
-          releaseAt: new Date(
-            Date.now() + days(deal.platform === 'youtube' ? deal.holdDays : 0),
-          ),
-        }
+        if (deal.escrowWorkflow || deal.status !== 'funded' || !same(user, deal.seller) || !deal.sellerAcceptedAt)
+          throw bad('This legacy transfer action is unavailable.', 409)
+        extra = { releaseAt: new Date(Date.now() + days(deal.platform === 'youtube' ? deal.holdDays : 0)) }
       }
       if (input.action === 'confirm') {
-        if (deal.status !== 'transferring' || !same(user, deal.buyer))
-          throw bad(
-            'Only the buyer can confirm the transfer at this stage.',
-            409,
-          )
-        if (deal.releaseAt > date())
-          throw bad('The transfer review period is still active.', 409)
+        if (deal.escrowWorkflow || deal.status !== 'transferring' || !same(user, deal.buyer) || new Date(deal.releaseAt) > date())
+          throw bad('This legacy confirmation is unavailable.', 409)
       }
       if (input.action === 'dispute') {
-        if (!['funded', 'transferring', 'confirmed'].includes(deal.status))
+        if (!['funded', 'transferring', 'confirmed', 'account_secured', 'payment_sent', 'payment_received', 'seven_day_hold'].includes(deal.status))
           throw bad('This deal cannot be disputed.', 409)
         reviewReason.parse(input.note)
         extra = { previousStatus: deal.status }

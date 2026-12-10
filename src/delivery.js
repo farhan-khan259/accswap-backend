@@ -207,8 +207,9 @@ export function startDelivery(db) {
     try {
       const rows = await notifications
         .find({
-          createdAt: { $gte: since },
+          $or: [{ createdAt: { $gte: since } }, { escrowReceipt: true }],
           deliveryClaimed: { $exists: false },
+          ...(!mail ? { escrowReceipt: { $ne: true } } : {}),
         })
         .sort({ createdAt: 1 })
         .limit(20)
@@ -224,6 +225,14 @@ export function startDelivery(db) {
           blocked: { $ne: true },
         })
         if (!user) continue
+        if (row.escrowReceipt) {
+          try {
+            await sendEmail({ to: user.email, subject: 'Escrow Receipt', intro: 'Your YouTube escrow deal has been completed. Sign in to view the receipt and deal details.', actionUrl: new URL(row.href, origin).href, actionLabel: 'View deal' })
+          } catch {
+            await notifications.updateOne({ _id: row._id }, { $unset: { deliveryClaimed: '' }, $set: { deliveryError: true } })
+          }
+          continue
+        }
         const kind = category(row.href)
         const pref = deliveryState(user).preferences
         if (!pref[kind]) continue

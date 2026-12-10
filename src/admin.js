@@ -70,6 +70,7 @@ const tables = {
     seller: 1,
     listing: 1,
     releaseAt: 1,
+    escrowWorkflow: 1,
     createdAt: 1,
     timeline: 1,
   },
@@ -710,7 +711,7 @@ export function adminRoutes(
   router.post('/deals/:id', ownerOnly, async (req, res) => {
     const input = json(
       z.object({
-        action: z.enum(['release', 'refund', 'resume']),
+        action: z.enum(['release', 'refund', 'resume', 'secure', 'start_hold']),
         note: text(900, 5),
       }),
       req.body,
