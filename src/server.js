@@ -380,6 +380,20 @@ app.use('/api', (_req, res) =>
 )
 const dist = fileURLToPath(new URL('../../frontend/dist/', import.meta.url))
 if (existsSync(join(dist, 'index.html'))) {
+  app.use((req, res, next) => {
+    if (!['GET', 'HEAD'].includes(req.method)) return next()
+    const url = new URL(req.originalUrl, 'https://accswap.com')
+    const path = url.pathname.replace(/\/+$/, '') || '/'
+    if (req.hostname === 'www.accswap.com')
+      return res.redirect(301, 'https://accswap.com' + path + url.search)
+    if (url.pathname !== path) return res.redirect(301, path + url.search)
+    const alias = path.replace(/^\/channel\//i, '/listing/').replace(/^\/user\//i, '/seller/')
+    const destination = alias === '/escrow' ? '/how-it-works' : alias === '/sell-youtube-channel' ? '/sell' : alias
+    if (destination !== path) return res.redirect(301, destination + url.search)
+    const seo = join(dist, 'seo', path.slice(1).replaceAll('/', '--') + '.html')
+    if (path !== '/' && existsSync(seo)) return res.sendFile(seo)
+    next()
+  })
   app.use(express.static(dist))
   app.get('/{*path}', (_req, res) => res.sendFile(join(dist, 'index.html')))
 }
