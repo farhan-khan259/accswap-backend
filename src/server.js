@@ -89,6 +89,7 @@ const indexes = {
   notifications: [
     [{ user: 1, createdAt: -1 }],
     [{ deliveryClaimed: 1, createdAt: 1 }],
+    [{ emailPending: 1, emailNextAttempt: 1, createdAt: 1 }],
   ],
   payments: [
     [{ user: 1, createdAt: -1 }],

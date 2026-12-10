@@ -139,7 +139,7 @@ export function notify(db, user, title, body, href, session) {
   return db
     .collection('notifications')
     .insertOne(
-      { user, title, body, href, createdAt: date(), read: false },
+      { user, title, body, href, createdAt: date(), read: false, emailPending: true },
       { session },
     )
 }

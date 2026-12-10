@@ -85,6 +85,66 @@ const escapeHtml = (value) =>
     return entities[character]
   })
 
+const notificationMessages = {
+  'New purchase deal': ['A buyer has started a purchase deal for your listing.', 'Review deal'],
+  'Deal funded': ['Your deal has been funded. Follow the next steps in your deal room.', 'View deal'],
+  'Deal accepted': ['The seller has accepted the deal. Open your deal room for the next steps.', 'View deal'],
+  'Deal declined and refunded': ['The seller declined the deal and the eligible wallet payment has been refunded.', 'View deal'],
+  'Deal account_secured': ['The escrow agent has secured the account. Open the deal to see the next payment step.', 'View deal'],
+  'Deal payment_sent': ['The buyer has marked the direct payment as sent. The seller should verify receipt in the deal room.', 'View deal'],
+  'Deal payment_received': ['The seller has confirmed receipt of the direct payment. The escrow agent can now arrange the account handover.', 'View deal'],
+  'Deal seven_day_hold': ['The seven-day YouTube ownership transfer hold has started. Open the deal to see the countdown.', 'View deal'],
+  'Deal complete': ['Your deal has been completed. Sign in to review the final details.', 'View deal'],
+  'Deal refunded': ['Your deal has been refunded. Sign in to review the details and wallet activity.', 'View deal'],
+  'Deal disputed': ['A dispute has been opened for your deal. Review the details and updates in your account.', 'Review dispute'],
+  'Escrow Receipt': ['Your YouTube escrow deal is complete. Your deal record and wallet activity are available in your account.', 'View escrow receipt'],
+  'Deposit confirmed': ['Your deposit has been confirmed and credited to your wallet.', 'View wallet'],
+  'Deposit approved': ['Your deposit has been approved. Review your wallet for the latest balance.', 'View wallet'],
+  'Deposit rejected': ['Your deposit could not be approved. Sign in to review the decision and next steps.', 'View wallet'],
+  'Deposit needs review': ['Your deposit needs additional review. Sign in to check its status.', 'View wallet'],
+  'Deposit not completed': ['Your deposit was not completed. Sign in to review its status or contact support.', 'View wallet'],
+  'Withdrawal paid': ['Your withdrawal has been marked as paid. Review the details in your wallet.', 'View wallet'],
+  'Withdrawal requested': ['Your withdrawal request has been received and is awaiting review.', 'View wallet'],
+  'Withdrawal rejected': ['Your withdrawal request was not approved. Review your wallet for the updated status.', 'View wallet'],
+  'Support replied': ['Our support team has replied to your request. Sign in to read the response.', 'View support request'],
+  'Identity verification approved': ['Your identity verification has been approved.', 'View verification'],
+  'Identity verification needs another submission': ['Your identity verification needs another submission. Sign in to review the instructions.', 'Review verification'],
+  'New listing matches your alerts': ['A new listing matches your saved alert. Sign in to review the listing.', 'View listing'],
+  'Listing updated': ['Your listing has been updated. Sign in to review the latest details.', 'View listings'],
+}
+
+export function notificationEmail(row, user, siteOrigin = origin) {
+  const base = new URL(siteOrigin)
+  let destination
+  try {
+    destination = new URL(row.href, base)
+    if (destination.origin !== base.origin || !['http:', 'https:'].includes(destination.protocol)) throw new Error('Invalid destination')
+  } catch {
+    destination = new URL('/app/notifications', base)
+  }
+  const isMessage = row.href?.startsWith('/app/chat/')
+  const fallback = row.title?.startsWith('Listing ')
+    ? ['Your listing status has changed. Sign in to review the latest update.', 'View listings']
+    : row.title?.startsWith('Deal ')
+      ? ['Your deal has an update. Sign in to review its status and next steps.', 'View deal']
+      : ['There is an update in your Accswap account. Sign in to review it.', 'View update']
+  const [message, actionLabel] = isMessage
+    ? ['You have a new message. Sign in to read and reply in your private conversation.', 'Open messages']
+    : notificationMessages[row.title] || fallback
+  const title = isMessage ? 'You have a new message' : String(row.title || 'Account update').replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
+  const name = typeof user.name === 'string' ? user.name.trim().slice(0, 80) : ''
+  return {
+    to: user.email,
+    subject: `Accswap: ${title}`,
+    intro: `${name ? `Hello ${name}, ` : ''}${message}`,
+    actionUrl: destination.href,
+    actionLabel,
+    note: isMessage ? 'For your privacy, message contents are only available inside your account.' : 'For your security, sign in to Accswap to view the full details.',
+    secondaryUrl: new URL('/app/notifications/settings', base).href,
+    secondaryLabel: 'Manage notification preferences',
+  }
+}
+
 export function renderEmail({
   subject,
   intro,

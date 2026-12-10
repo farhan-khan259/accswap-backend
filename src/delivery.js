@@ -4,7 +4,7 @@ import webPush from 'web-push'
 import { z } from 'zod'
 import { bad, code, date, digest, env, json, origin } from './core.js'
 import { signedIn } from './auth.js'
-import { mail, sendEmail } from './mail.js'
+import { mail, notificationEmail, sendEmail } from './mail.js'
 
 const telegramReady = Boolean(
   env.TELEGRAM_BOT_TOKEN &&
@@ -76,7 +76,7 @@ export const deliveryState = (user) => ({
 })
 function category(href) {
   if (href.startsWith('/app/chat/')) return 'messages'
-  if (href.startsWith('/listing/')) return 'listings'
+  if (href.startsWith('/listing/') || href.startsWith('/app/listings')) return 'listings'
   return 'deals'
 }
 export function deliveryRoutes(db) {
@@ -201,15 +201,57 @@ export function startDelivery(db) {
   const users = db.collection('users')
   const since = new Date(Date.now() - 86400000)
   let running = false
+  let emailRunning = false
+  const deliverEmails = async () => {
+    if (!mail || emailRunning) return
+    emailRunning = true
+    try {
+      const now = date()
+      const rows = await notifications.find({
+        $or: [{ emailPending: true }, { escrowReceipt: true, emailPending: { $exists: false }, deliveryClaimed: { $exists: false } }],
+        $and: [
+          { $or: [{ emailNextAttempt: { $exists: false } }, { emailNextAttempt: { $lte: now } }] },
+          { $or: [{ emailLeaseUntil: { $exists: false } }, { emailLeaseUntil: { $lte: now } }] },
+        ],
+      }).sort({ createdAt: 1 }).limit(20).toArray()
+      for (const row of rows) {
+        const claim = await notifications.updateOne({
+          _id: row._id,
+          $or: [{ emailLeaseUntil: { $exists: false } }, { emailLeaseUntil: { $lte: now } }],
+          ...(row.emailPending ? { emailPending: true } : { emailPending: { $exists: false }, deliveryClaimed: { $exists: false } }),
+        }, { $set: { emailLeaseUntil: new Date(Date.now() + 120000) } })
+        if (!claim.modifiedCount) continue
+        try {
+          const user = await users.findOne({ _id: row.user, blocked: { $ne: true } })
+          const pref = user && deliveryState(user).preferences
+          if (!user?.email || (!row.escrowReceipt && (!pref.email || !pref[category(row.href || '')]))) {
+            await notifications.updateOne({ _id: row._id }, { $set: { emailPending: false, emailSkippedAt: date() }, $unset: { emailLeaseUntil: '' } })
+            continue
+          }
+          await sendEmail(notificationEmail(row, user))
+          await notifications.updateOne({ _id: row._id }, { $set: { emailPending: false, emailSentAt: date() }, $unset: { emailLeaseUntil: '', emailNextAttempt: '', emailError: '' } })
+        } catch (error) {
+          const attempts = (row.emailAttempts || 0) + 1
+          const delay = Math.min(3600000, 30000 * 2 ** Math.min(attempts - 1, 7))
+          await notifications.updateOne({ _id: row._id }, { $set: { emailPending: true, emailAttempts: attempts, emailNextAttempt: new Date(Date.now() + delay), emailError: true }, $unset: { emailLeaseUntil: '' } })
+        }
+      }
+    } catch (error) {
+      console.error('Email notification worker:', error.name)
+    } finally {
+      emailRunning = false
+    }
+  }
   const timer = setInterval(async () => {
+    void deliverEmails()
     if (running) return
     running = true
     try {
       const rows = await notifications
         .find({
-          $or: [{ createdAt: { $gte: since } }, { escrowReceipt: true }],
+          createdAt: { $gte: since },
           deliveryClaimed: { $exists: false },
-          ...(!mail ? { escrowReceipt: { $ne: true } } : {}),
+          escrowReceipt: { $ne: true },
         })
         .sort({ createdAt: 1 })
         .limit(20)
@@ -225,14 +267,6 @@ export function startDelivery(db) {
           blocked: { $ne: true },
         })
         if (!user) continue
-        if (row.escrowReceipt) {
-          try {
-            await sendEmail({ to: user.email, subject: 'Escrow Receipt', intro: 'Your YouTube escrow deal has been completed. Sign in to view the receipt and deal details.', actionUrl: new URL(row.href, origin).href, actionLabel: 'View deal' })
-          } catch {
-            await notifications.updateOne({ _id: row._id }, { $unset: { deliveryClaimed: '' }, $set: { deliveryError: true } })
-          }
-          continue
-        }
         const kind = category(row.href)
         const pref = deliveryState(user).preferences
         if (!pref[kind]) continue
@@ -248,22 +282,6 @@ export function startDelivery(db) {
           url: destination,
         }
         const sent = []
-        if (mail && pref.email && user.verified &&
-            (kind === 'messages' || user.deliveryPreferences?.email === true))
-          sent.push(
-            sendEmail({
-              to: user.email,
-              subject: payload.title,
-              intro: payload.body,
-              actionUrl: destination,
-              actionLabel: kind === 'messages' ? 'Open messages' : 'View update',
-              note: kind === 'messages'
-                ? 'Your conversation stays private—open Accswap to safely view and reply.'
-                : 'You’re receiving this because email notifications are enabled for your Accswap account.',
-              secondaryUrl: new URL('/app/notifications/settings', origin).href,
-              secondaryLabel: 'Manage notification settings',
-            }),
-          )
         if (pushReady && pref.push)
           for (const subscription of user.pushSubscriptions || []) {
             sent.push(

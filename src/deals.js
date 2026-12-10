@@ -243,7 +243,7 @@ export async function resolveDeal(
       for (const user of [deal.buyer, deal.seller])
         await db.collection('notifications').insertOne({
           user, title: 'Escrow Receipt', body: 'Your YouTube escrow deal is complete.',
-          href: '/app/deals/' + deal._id, createdAt: date(), read: false, escrowReceipt: true,
+          href: '/app/deals/' + deal._id, createdAt: date(), read: false, escrowReceipt: true, emailPending: true,
         }, { session })
     }
     await db.collection('audit').insertOne(
@@ -449,6 +449,7 @@ export async function reconcilePayment(db, client, payment) {
       payment._id,
       session,
     )
+    await notify(db, payment.user, 'Deposit confirmed', 'Your deposit has been credited.', '/app/wallet', session)
   })
   return { status: 'paid' }
 }
@@ -554,6 +555,7 @@ export async function creditHeleketPayment(db, client, payment) {
       payment._id,
       session,
     )
+    await notify(db, payment.user, 'Deposit confirmed', 'Your deposit has been credited.', '/app/wallet', session)
   })
 }
 export async function reviewManualDeposit(
@@ -777,6 +779,7 @@ export function dealsRoutes(db, client, settings, getThread) {
         '/app/deals/' + dealId,
         session,
       )
+      await notify(db, req.user._id, 'Deal funded', listing.title, '/app/deals/' + dealId, session)
       return row
     })
     res.status(201).json(deal)
@@ -1212,6 +1215,7 @@ export function dealsRoutes(db, client, settings, getThread) {
         session,
       )
       await payouts.insertOne(row, { session })
+      await notify(db, req.user._id, 'Withdrawal requested', 'Your withdrawal request is awaiting review.', '/app/wallet', session)
     })
     res.status(201).json(row)
   })

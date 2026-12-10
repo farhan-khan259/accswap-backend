@@ -63,7 +63,22 @@ import { authRoutes } from '../src/auth.js'
 import { adminRoutes } from '../src/admin.js'
 import { chatRoutes } from '../src/chat.js'
 import { listingCreatedYear, marketRoutes } from '../src/market.js'
-import { renderEmail, smtpTransportOptions } from '../src/mail.js'
+import { notificationEmail, renderEmail, smtpTransportOptions } from '../src/mail.js'
+
+test('notification emails use event-specific content and keep messages private', () => {
+  const user = { name: 'Alex <User>', email: 'alex@example.com' }
+  const chat = notificationEmail({ title: 'New message in private thread', body: 'private text', href: '/app/chat/123' }, user, 'https://accswap.com')
+  assert.equal(chat.subject, 'Accswap: You have a new message')
+  assert.equal(chat.actionUrl, 'https://accswap.com/app/chat/123')
+  assert.ok(!JSON.stringify(chat).includes('private text'))
+  const rendered = renderEmail(chat)
+  assert.ok(rendered.html.includes('Alex &lt;User&gt;'))
+  const deal = notificationEmail({ title: 'Deal payment_sent', href: '/app/deals/123' }, user, 'https://accswap.com')
+  assert.match(deal.intro, /payment as sent/)
+  assert.equal(deal.subject, 'Accswap: Deal Payment Sent')
+  const badLink = notificationEmail({ title: 'Update', href: 'https://example.com/' }, user, 'https://accswap.com')
+  assert.equal(badLink.actionUrl, 'https://accswap.com/app/notifications')
+})
 import { encryptCredentials, decryptCredentials } from '../src/credentials.js'
 import { displayAmount } from '../../frontend/src/preferences.js'
 
@@ -554,7 +569,7 @@ test('Heleket payment credits the crypto balance once', async () => {
     status: 'pending',
     amount: 100,
   }
-  const state = { payment: { ...payment }, balance: null, ledger: [] }
+  const state = { payment: { ...payment }, balance: null, ledger: [], notifications: [] }
   const db = {
     collection(name) {
       if (name === 'payments')
@@ -580,6 +595,7 @@ test('Heleket payment credits the crypto balance once', async () => {
             return { matchedCount: 1 }
           },
         }
+      if (name === 'notifications') return { insertOne: async (row) => { state.notifications.push(row) } }
       return {
         insertOne: async (row) => {
           state.ledger.push(row)
@@ -597,6 +613,7 @@ test('Heleket payment credits the crypto balance once', async () => {
   assert.equal(state.payment.status, 'paid')
   assert.equal(state.balance.crypto, 100)
   assert.equal(state.ledger.length, 1)
+  assert.equal(state.notifications.length, 1)
 })
 test('ChangeNOW uses only a supported fixed-rate quote and charges 2%', async () => {
   const originalKey = process.env.CHANGENOW_API_KEY
