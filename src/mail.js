@@ -253,13 +253,22 @@ export async function sendEmail(options) {
       ],
     })
   } catch (error) {
+    const code =
+      typeof error?.code === 'string' ? error.code.slice(0, 64) : 'SMTP_ERROR'
+    const responseCode = Number.isInteger(error?.responseCode)
+      ? error.responseCode
+      : undefined
     console.error('Email delivery failed', {
-      code: typeof error?.code === 'string' ? error.code : 'SMTP_ERROR',
-      responseCode: Number.isInteger(error?.responseCode)
-        ? error.responseCode
-        : undefined,
+      code,
+      responseCode,
       command: typeof error?.command === 'string' ? error.command : undefined,
     })
-    throw bad('Email delivery failed. Check SMTP configuration and try again.', 503)
+    const deliveryError = bad(
+      'Email delivery failed. Check SMTP configuration and try again.',
+      503,
+    )
+    deliveryError.code = code
+    if (responseCode) deliveryError.responseCode = responseCode
+    throw deliveryError
   }
 }

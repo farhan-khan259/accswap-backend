@@ -233,7 +233,36 @@ export function startDelivery(db) {
         } catch (error) {
           const attempts = (row.emailAttempts || 0) + 1
           const delay = Math.min(3600000, 30000 * 2 ** Math.min(attempts - 1, 7))
-          await notifications.updateOne({ _id: row._id }, { $set: { emailPending: true, emailAttempts: attempts, emailNextAttempt: new Date(Date.now() + delay), emailError: true }, $unset: { emailLeaseUntil: '' } })
+          const errorCode =
+            typeof error?.code === 'string'
+              ? error.code.slice(0, 64)
+              : typeof error?.name === 'string'
+                ? error.name.slice(0, 64)
+                : 'EMAIL_DELIVERY_ERROR'
+          console.error('Notification email delivery failed', {
+            notificationId: String(row._id),
+            attempt: attempts,
+            code: errorCode,
+            responseCode: Number.isInteger(error?.responseCode)
+              ? error.responseCode
+              : undefined,
+          })
+          await notifications.updateOne(
+            { _id: row._id },
+            {
+              $set: {
+                emailPending: true,
+                emailAttempts: attempts,
+                emailNextAttempt: new Date(Date.now() + delay),
+                emailError: true,
+                emailErrorCode: errorCode,
+                ...(Number.isInteger(error?.responseCode)
+                  ? { emailErrorResponseCode: error.responseCode }
+                  : {}),
+              },
+              $unset: { emailLeaseUntil: '' },
+            },
+          )
         }
       }
     } catch (error) {
