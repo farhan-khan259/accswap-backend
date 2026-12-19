@@ -283,7 +283,16 @@ export function authRoutes(db, client) {
           grant_type: 'authorization_code',
         }),
       })
-      if (!response.ok) throw bad('Google sign-in could not be completed.')
+      if (!response.ok) {
+        const providerError = await response.json().catch(() => ({}))
+        const reason = [providerError.error, providerError.error_description]
+          .filter(Boolean)
+          .join(': ')
+        throw bad(
+          'Google sign-in could not be completed' +
+            (reason ? ' (' + reason + ')' : '.')
+        )
+      }
       const result = await response.json()
       const profile = await fetch(
         'https://openidconnect.googleapis.com/v1/userinfo',
@@ -358,7 +367,10 @@ export function authRoutes(db, client) {
       }
       if (user.blocked) throw bad('Account access is suspended.')
       return signIn(res, user, frontendRedirect(token.next))
-    } catch {
+    } catch (error) {
+      // Keep provider details out of the browser, but retain a diagnostic in
+      // the server log for misconfigured OAuth credentials/callbacks.
+      console.error('Google OAuth callback failed:', error.message)
       res.redirect(303, frontendRedirect('/auth?oauth=failed'))
     }
   })
