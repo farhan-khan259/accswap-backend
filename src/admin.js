@@ -391,11 +391,14 @@ export function adminRoutes(
     }
     if (table === 'deals' && req.user.role === 'admin' && items.length) {
       const accounts = await users.find(
-        { _id: { $in: items.flatMap((row) => [row.buyer, row.seller]).filter(Boolean) } },
+        { _id: { $in: items.map((row) => row.buyer).filter(Boolean) } },
         { projection: { email: 1 } },
       ).toArray()
       const emails = new Map(accounts.map((account) => [String(account._id), account.email]))
-      items = items.map((row) => ({ ...row, buyerAccountEmail: emails.get(String(row.buyer)), sellerAccountEmail: emails.get(String(row.seller)) }))
+      items = items.map((row) => ({
+        ...row,
+        buyerAccountEmail: emails.get(String(row.buyer)),
+      }))
     }
     if (table === 'payments' && rows.length) {
       const accounts = await users
