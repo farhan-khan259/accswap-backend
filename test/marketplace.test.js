@@ -1943,6 +1943,166 @@ test('admin support inbox lists support messages and accepts replies', async () 
     )
   }
 })
+test('admin can approve email-change tickets and rejects emails already in use', async () => {
+  const admin = { _id: new ObjectId(), role: 'admin' }
+  const user = {
+    _id: new ObjectId(),
+    email: 'old@example.test',
+    verified: true,
+  }
+  const conflictingUser = {
+    _id: new ObjectId(),
+    email: 'taken@example.test',
+    verified: true,
+  }
+  const approvedTicket = {
+    _id: new ObjectId(),
+    user: user._id,
+    type: 'email_change',
+    subject: 'Email change request',
+    message: 'Please switch my login to new@example.test.',
+    status: 'open',
+  }
+  const conflictTicket = {
+    _id: new ObjectId(),
+    user: user._id,
+    type: 'email_change',
+    subject: 'Email change request',
+    message: 'Please switch my login.',
+    requestedEmail: conflictingUser.email,
+    status: 'open',
+  }
+  const tickets = new Map([
+    [String(approvedTicket._id), approvedTicket],
+    [String(conflictTicket._id), conflictTicket],
+  ])
+  const users = [user, conflictingUser]
+  const notifications = []
+  const tokensDeleted = []
+  const audits = []
+  const database = {
+    collection(name) {
+      if (name === 'tickets')
+        return {
+          findOne: async (filter) => {
+            const ticket = tickets.get(String(filter._id))
+            return ticket &&
+              (!filter.status || ticket.status === filter.status) &&
+              (!filter.type || ticket.type === filter.type)
+              ? ticket
+              : null
+          },
+          updateOne: async (filter, update) => {
+            const ticket = tickets.get(String(filter._id))
+            if (!ticket || (filter.status && ticket.status !== filter.status))
+              return { modifiedCount: 0 }
+            Object.assign(ticket, update.$set)
+            return { modifiedCount: 1 }
+          },
+        }
+      if (name === 'users')
+        return {
+          findOne: async (filter) => {
+            if (filter.email) {
+              const exclusion = filter._id?.$ne
+              return (
+                users.find(
+                  (entry) =>
+                    entry.email === filter.email &&
+                    (!exclusion || String(entry._id) !== String(exclusion)),
+                ) || null
+              )
+            }
+            return (
+              users.find((entry) => String(entry._id) === String(filter._id)) ||
+              null
+            )
+          },
+          updateOne: async (filter, update) => {
+            const account = users.find(
+              (entry) =>
+                String(entry._id) === String(filter._id) &&
+                entry.email === filter.email,
+            )
+            if (!account) return { matchedCount: 0, modifiedCount: 0 }
+            Object.assign(account, update.$set)
+            return { matchedCount: 1, modifiedCount: 1 }
+          },
+        }
+      if (name === 'tokens')
+        return {
+          deleteMany: async (filter) => {
+            tokensDeleted.push(filter)
+            return { deletedCount: 1 }
+          },
+        }
+      if (name === 'notifications')
+        return {
+          insertOne: async (entry) => {
+            notifications.push(entry)
+            return { insertedId: new ObjectId() }
+          },
+        }
+      if (name === 'audit')
+        return {
+          insertOne: async (entry) => {
+            audits.push(entry)
+            return { insertedId: new ObjectId() }
+          },
+        }
+      return {}
+    },
+  }
+  const session = { withTransaction: (operation) => operation(session) }
+  const client = { withSession: (callback) => callback(session) }
+  const app = express()
+  app.use(express.json())
+  app.use((req, _res, next) => {
+    req.user = admin
+    next()
+  })
+  app.use('/api/admin', adminRoutes(database, client, async () => ({})))
+  app.use((error, _req, res, _next) =>
+    res.status(error.status || 500).json({ error: error.message }),
+  )
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  try {
+    const base = `http://127.0.0.1:${address.port}/api/admin/tickets/`
+    const approved = await fetch(base + approvedTicket._id, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'approve_email_change',
+        response: 'Your email change was approved. Verify your new address.',
+      }),
+    })
+    assert.equal(approved.status, 200)
+    assert.equal(user.email, 'new@example.test')
+    assert.equal(user.verified, false)
+    assert.equal(approvedTicket.status, 'approved')
+    assert.equal(notifications[0].title, 'Email change approved')
+    assert.equal(tokensDeleted.length, 1)
+    assert.equal(audits[0].action, 'ticket.email_change_approved')
+
+    const conflict = await fetch(base + conflictTicket._id, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'approve_email_change',
+        response: 'Your request could not be approved.',
+      }),
+    })
+    assert.equal(conflict.status, 409)
+    assert.equal(user.email, 'new@example.test')
+    assert.equal(conflictTicket.status, 'open')
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    )
+  }
+})
 const base = process.env.ACCSWAP_TEST_URL
 const adminEmail = process.env.ACCSWAP_TEST_ADMIN
 const adminPassword = process.env.ACCSWAP_TEST_PASSWORD

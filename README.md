@@ -97,6 +97,14 @@ JavaScript origin, and add exactly
 configured client ID is missing, invalid, or belongs to a deleted client;
 correct the backend environment values and redeploy the API.
 
+For local development with the provided env examples, keep `APP_ORIGIN` and
+backend `API_ORIGIN` at `http://localhost:5173`, and leave frontend
+`VITE_API_URL` empty to use Vite's `/api` proxy. Authorize
+`http://localhost:5173` as a JavaScript origin and
+`http://localhost:5173/api/auth/google/callback` as the redirect URI. Routing
+API requests and the callback through the frontend origin keeps the OAuth
+state cookie on the callback host.
+
 If signup reports an email delivery error, verify the Brevo SMTP login, SMTP
 key, and verified `MAIL_FROM` sender in the backend environment, then retry
 with **Resend verification**. A failed delivery no longer blocks that retry.

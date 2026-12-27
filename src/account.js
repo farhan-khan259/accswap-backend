@@ -1,7 +1,17 @@
 import { Router } from 'express'
 import multer from 'multer'
 import { z } from 'zod'
-import { bad, date, id, json, me, platform, required, text } from './core.js'
+import {
+  bad,
+  date,
+  email,
+  id,
+  json,
+  me,
+  platform,
+  required,
+  text,
+} from './core.js'
 import { signedIn } from './auth.js'
 import { kycReady, sumsub } from './services.js'
 
@@ -154,9 +164,29 @@ export function accountRoutes(db, client) {
       z.object({
         type: z.enum(['deletion', 'email_change']),
         message: text(600, 5),
-      }),
+        requestedEmail: email.optional(),
+      }).refine(
+        (value) => value.type !== 'email_change' || value.requestedEmail,
+        { message: 'Enter the new email address.' },
+      ),
       req.body,
     )
+    if (input.type === 'email_change') {
+      if (input.requestedEmail === req.user.email)
+        throw bad('That email address is already on your account.')
+      const existing = await users.findOne(
+        { email: input.requestedEmail, _id: { $ne: req.user._id } },
+        { projection: { _id: 1 } },
+      )
+      if (existing) throw bad('That email address is already in use.', 409)
+      const pending = await db.collection('tickets').findOne({
+        user: req.user._id,
+        type: 'email_change',
+        status: 'open',
+      })
+      if (pending)
+        throw bad('You already have an email change request awaiting review.', 409)
+    }
     await db.collection('tickets').insertOne({
       user: req.user._id,
       subject:
@@ -165,6 +195,9 @@ export function accountRoutes(db, client) {
           : 'Email change request',
       message: input.message,
       type: input.type,
+      ...(input.requestedEmail
+        ? { requestedEmail: input.requestedEmail }
+        : {}),
       status: 'open',
       createdAt: date(),
     })

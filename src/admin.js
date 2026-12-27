@@ -6,6 +6,7 @@ import {
   cents,
   date,
   demo,
+  email,
   id,
   json,
   money,
@@ -118,6 +119,7 @@ const tables = {
     user: 1,
     subject: 1,
     message: 1,
+    requestedEmail: 1,
     status: 1,
     response: 1,
     createdAt: 1,
@@ -125,6 +127,16 @@ const tables = {
   },
   reports: { listing: 1, user: 1, reason: 1, status: 1, createdAt: 1 },
   audit: { actor: 1, action: 1, target: 1, createdAt: 1 },
+}
+function requestedEmailForTicket(ticket) {
+  if (ticket.requestedEmail) return email.parse(ticket.requestedEmail)
+  const matches =
+    String(ticket.message || '').match(
+      /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,
+    ) || []
+  if (matches.length !== 1)
+    throw bad('This request must contain exactly one new email address.')
+  return email.parse(matches[0])
 }
 export function adminRoutes(
   db,
@@ -346,7 +358,7 @@ export function adminRoutes(
         users: ['name', 'username', 'email'],
         listings: ['title', 'url'],
         deals: ['title'],
-        tickets: ['subject'],
+        tickets: ['subject', 'requestedEmail'],
         reports: ['reason'],
         payments: ['method'],
         payouts: ['destination'],
@@ -849,36 +861,118 @@ export function adminRoutes(
   })
   router.post('/tickets/:id', async (req, res) => {
     const input = json(
-      z.object({
-        status: z.enum(['open', 'resolved']),
-        response: text(2000, 3),
-      }),
+      z.union([
+        z.object({
+          action: z.enum(['approve_email_change', 'reject_email_change']),
+          response: text(2000, 3),
+        }),
+        z.object({
+          status: z.enum(['open', 'resolved']),
+          response: text(2000, 3),
+        }),
+      ]),
       req.body,
     )
-    await transact(client, async (session) => {
-      const ticket = await required(
-        db.collection('tickets'),
-        { _id: id(req.params.id) },
-        undefined,
-        { session },
-      )
-      await db
-        .collection('tickets')
-        .updateOne(
-          { _id: ticket._id },
-          { $set: { ...input, updatedAt: date() } },
+    const ticketId = id(req.params.id)
+    if (input.action) {
+      try {
+        await transact(client, async (session) => {
+          const tickets = db.collection('tickets')
+          const ticket = await required(
+            tickets,
+            { _id: ticketId, status: 'open', type: 'email_change' },
+            'This email change request is already processed or unavailable.',
+            { session },
+          )
+          let status = 'rejected'
+          if (input.action === 'approve_email_change') {
+            const user = await required(
+              users,
+              { _id: ticket.user },
+              'The account for this request no longer exists.',
+              { session },
+            )
+            const newEmail = requestedEmailForTicket(ticket)
+            if (newEmail === user.email)
+              throw bad('That email address is already on this account.', 409)
+            const existing = await users.findOne(
+              { email: newEmail, _id: { $ne: user._id } },
+              { projection: { _id: 1 }, session },
+            )
+            if (existing)
+              throw bad('That email address is already in use.', 409)
+            const updatedUser = await users.updateOne(
+              { _id: user._id, email: user.email },
+              { $set: { email: newEmail, verified: false } },
+              { session },
+            )
+            if (!updatedUser.modifiedCount)
+              throw bad('This account changed while the request was reviewed.', 409)
+            await db
+              .collection('tokens')
+              .deleteMany({ user: user._id, kind: 'verify' }, { session })
+            status = 'approved'
+          }
+          const updatedTicket = await tickets.updateOne(
+            { _id: ticket._id, status: 'open' },
+            { $set: { status, response: input.response, updatedAt: date() } },
+            { session },
+          )
+          if (!updatedTicket.modifiedCount)
+            throw bad('This request was already processed.', 409)
+          await notify(
+            db,
+            ticket.user,
+            status === 'approved'
+              ? 'Email change approved'
+              : 'Email change request declined',
+            input.response,
+            '/app',
+            session,
+          )
+          await audit(
+            req.user._id,
+            'ticket.email_change_' + status,
+            ticket._id,
+            session,
+          )
+        })
+      } catch (error) {
+        if (error.code === 11000)
+          throw bad('That email address is already in use.', 409)
+        throw error
+      }
+    } else {
+      await transact(client, async (session) => {
+        const ticket = await required(
+          db.collection('tickets'),
+          { _id: ticketId },
+          undefined,
           { session },
         )
-      await notify(
-        db,
-        ticket.user,
-        'Support replied',
-        ticket.subject,
-        '/app/support',
-        session,
-      )
-      await audit(req.user._id, 'ticket.' + input.status, ticket._id, session)
-    })
+        await db
+          .collection('tickets')
+          .updateOne(
+            { _id: ticket._id },
+            { $set: { ...input, updatedAt: date() } },
+            { session },
+          )
+        await notify(
+          db,
+          ticket.user,
+          'Support replied',
+          ticket.subject,
+          '/app/support',
+          session,
+        )
+        await audit(
+          req.user._id,
+          'ticket.' + input.status,
+          ticket._id,
+          session,
+        )
+      })
+    }
     res.json({ ok: true })
   })
   router.post('/reports/:id', async (req, res) => {
