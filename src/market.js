@@ -424,8 +424,9 @@ export function marketRoutes(db, settings) {
       ...(/^[a-f\d]{24}$/i.test(req.params.id)
         ? { _id: id(req.params.id) }
         : { username: req.params.id.toLowerCase() }),
-      blocked: { $ne: true },
-      role: { $nin: ['admin', 'moderator'] },
+      ...(!['admin', 'moderator'].includes(req.user?.role)
+        ? { blocked: { $ne: true }, role: { $nin: ['admin', 'moderator'] } }
+        : {}),
     })
     const config = await settings()
     const pageSize = 12
