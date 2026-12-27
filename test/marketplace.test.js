@@ -1961,7 +1961,8 @@ test('admin can approve email-change tickets and rejects emails already in use',
     type: 'email_change',
     subject: 'Email change request',
     message: 'Please switch my login to new@example.test.',
-    status: 'open',
+    status: 'resolved',
+    response: 'Ok done',
   }
   const conflictTicket = {
     _id: new ObjectId(),
@@ -1994,7 +1995,12 @@ test('admin can approve email-change tickets and rejects emails already in use',
           },
           updateOne: async (filter, update) => {
             const ticket = tickets.get(String(filter._id))
-            if (!ticket || (filter.status && ticket.status !== filter.status))
+            if (
+              !ticket ||
+              (filter.status && ticket.status !== filter.status) ||
+              (filter.emailChangeDecision?.$exists === false &&
+                ticket.emailChangeDecision !== undefined)
+            )
               return { modifiedCount: 0 }
             Object.assign(ticket, update.$set)
             return { modifiedCount: 1 }
@@ -2082,6 +2088,7 @@ test('admin can approve email-change tickets and rejects emails already in use',
     assert.equal(user.email, 'new@example.test')
     assert.equal(user.verified, false)
     assert.equal(approvedTicket.status, 'approved')
+    assert.equal(approvedTicket.emailChangeDecision, 'approved')
     assert.equal(notifications[0].title, 'Email change approved')
     assert.equal(tokensDeleted.length, 1)
     assert.equal(audits[0].action, 'ticket.email_change_approved')

@@ -120,6 +120,7 @@ const tables = {
     subject: 1,
     message: 1,
     requestedEmail: 1,
+    emailChangeDecision: 1,
     status: 1,
     response: 1,
     createdAt: 1,
@@ -880,11 +881,21 @@ export function adminRoutes(
           const tickets = db.collection('tickets')
           const ticket = await required(
             tickets,
-            { _id: ticketId, status: 'open', type: 'email_change' },
+            { _id: ticketId },
             'This email change request is already processed or unavailable.',
             { session },
           )
+          if (
+            ticket.type !== 'email_change' ||
+            !['open', 'resolved'].includes(ticket.status) ||
+            ticket.emailChangeDecision
+          )
+            throw bad(
+              'This email change request is already processed or unavailable.',
+              409,
+            )
           let status = 'rejected'
+          let requestedEmail
           if (input.action === 'approve_email_change') {
             const user = await required(
               users,
@@ -892,18 +903,18 @@ export function adminRoutes(
               'The account for this request no longer exists.',
               { session },
             )
-            const newEmail = requestedEmailForTicket(ticket)
-            if (newEmail === user.email)
+            requestedEmail = requestedEmailForTicket(ticket)
+            if (requestedEmail === user.email)
               throw bad('That email address is already on this account.', 409)
             const existing = await users.findOne(
-              { email: newEmail, _id: { $ne: user._id } },
+              { email: requestedEmail, _id: { $ne: user._id } },
               { projection: { _id: 1 }, session },
             )
             if (existing)
               throw bad('That email address is already in use.', 409)
             const updatedUser = await users.updateOne(
               { _id: user._id, email: user.email },
-              { $set: { email: newEmail, verified: false } },
+              { $set: { email: requestedEmail, verified: false } },
               { session },
             )
             if (!updatedUser.modifiedCount)
@@ -914,8 +925,22 @@ export function adminRoutes(
             status = 'approved'
           }
           const updatedTicket = await tickets.updateOne(
-            { _id: ticket._id, status: 'open' },
-            { $set: { status, response: input.response, updatedAt: date() } },
+            {
+              _id: ticket._id,
+              status: ticket.status,
+              emailChangeDecision: { $exists: false },
+            },
+            {
+              $set: {
+                status,
+                emailChangeDecision: status,
+                response: input.response,
+                updatedAt: date(),
+                ...(status === 'approved'
+                  ? { requestedEmail, emailChangedAt: date() }
+                  : {}),
+              },
+            },
             { session },
           )
           if (!updatedTicket.modifiedCount)
