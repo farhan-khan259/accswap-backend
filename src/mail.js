@@ -1,10 +1,5 @@
 import nodemailer from 'nodemailer'
-import { fileURLToPath } from 'node:url'
 import { bad, env, origin } from './core.js'
-
-const logoPath = fileURLToPath(
-  new URL('../../frontend/public/images/accswap-icon.png', import.meta.url),
-)
 
 export function smtpTransportOptions(config) {
   const host =
@@ -193,14 +188,7 @@ export function renderEmail({
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:0 auto;">
       <tr>
         <td style="padding:0 0 20px;">
-          <table role="presentation" cellspacing="0" cellpadding="0">
-            <tr>
-              <td style="vertical-align:middle;padding-right:12px;">
-                <img src="cid:accswap-logo" width="44" height="44" alt="Accswap" style="display:block;width:44px;height:44px;border:0;border-radius:12px;">
-              </td>
-              <td style="vertical-align:middle;color:#201526;font-size:22px;font-weight:700;letter-spacing:-.4px;">Accswap</td>
-            </tr>
-          </table>
+          <div style="color:#201526;font-size:22px;font-weight:700;letter-spacing:-.4px;">Accswap</div>
         </td>
       </tr>
       <tr>
@@ -243,14 +231,6 @@ export async function sendEmail(options) {
       subject: options.subject,
       text,
       html,
-      attachments: [
-        {
-          filename: 'accswap-icon.png',
-          path: logoPath,
-          cid: 'accswap-logo',
-          contentType: 'image/png',
-        },
-      ],
     })
   } catch (error) {
     const code =

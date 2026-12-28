@@ -51,7 +51,7 @@ variables or commit them:
   `MAIL_FROM` must be a sender address verified with the provider. The backend
   uses the same Nodemailer transport for account verification, password
   recovery, and opted-in email notifications; all retain the branded HTML and
-  plain-text template with the embedded logo. Run
+  plain-text template. Run
   `npm run verify:email -w backend` to check SMTP connectivity and
   authentication without sending an email.
 - `HELEKET_MERCHANT_ID` and `HELEKET_API_KEY`: Heleket merchant credentials.

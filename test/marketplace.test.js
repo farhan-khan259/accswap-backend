@@ -342,7 +342,7 @@ test('platform URLs are normalized and restricted to channel paths', () => {
     assert.throws(() => channelUrl(url, 'instagram'))
 })
 
-test('branded email template includes the logo, action, and safe escaped content', () => {
+test('branded email template includes the action and safe escaped content', () => {
   const rendered = renderEmail({
     subject: 'Verify your Accswap email',
     intro: 'Welcome <friend>.',
@@ -352,7 +352,7 @@ test('branded email template includes the logo, action, and safe escaped content
     note: 'If this was not you, ignore this email.',
   })
 
-  assert.match(rendered.html, /src="cid:accswap-logo"/)
+  assert.doesNotMatch(rendered.html, /cid:accswap-logo/)
   assert.match(rendered.html, /Verify email address/)
   assert.match(rendered.html, /Welcome &lt;friend&gt;\./)
   assert.doesNotMatch(rendered.html, /Welcome <friend>/)
